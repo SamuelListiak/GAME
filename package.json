@@ -1,0 +1,27 @@
+{
+  "name": "game",
+  "version": "1.0.0",
+  "description": "Hrebeň – kooperatívna horská expedícia v Three.js",
+  "main": "server.js",
+  "scripts": {
+    "test": "node tests/sim.test.js && node tests/crew.test.js && node tests/geometry.test.js && node tests/drive.js",
+    "start": "node server.js",
+    "dev": "node server.js",
+    "test:browser": "node tests/run.js view,0,1,2,3,4,5 live",
+    "test:network": "node tests/run.js network",
+    "format": "prettier --write public tests server.js"
+  },
+  "keywords": [],
+  "type": "module",
+  "dependencies": {
+    "@fontsource/barlow": "^6.0.0",
+    "@fontsource/barlow-condensed": "^6.0.0",
+    "three": "^0.171.0",
+    "ws": "^8.21.0"
+  },
+  "devDependencies": {
+    "@sparticuz/chromium": "^158.0.1",
+    "playwright": "^1.66.1",
+    "prettier": "^3.8.3"
+  }
+}

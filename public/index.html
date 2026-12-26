@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="sk">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Hrebeň • Horská expedícia</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <div id="hud">
+      <section id="route" class="panel">
+        <div class="row">
+          <svg viewBox="0 0 52 42" class="brand">
+            <path d="M1 38 20 5l7 12L35 2l17 36H24l-4-7-4 7zm10-6h2l7-12 7 12h15l-8-17-7 13-7-12z" />
+          </svg>
+          <div>
+            <small id="level"></small>
+            <h1 id="title"></h1>
+          </div>
+        </div>
+        <div class="row between trip">
+          <span><i data-icon="flag"></i> Do vrcholu</span><strong id="remaining"></strong>
+        </div>
+        <div class="bar"><b id="progress"></b></div>
+      </section>
+      <div id="top">
+        <button class="panel" id="guide" title="F1">?　Ovládanie</button>
+        <button class="panel" id="menu" title="Menu (Esc)" aria-label="Menu">
+          <i data-icon="menu"></i>
+        </button>
+      </div>
+      <div id="online"><b></b><span id="players"></span></div>
+      <div id="toast"></div>
+      <section class="panel" id="instruments">
+        <div class="row readings">
+          <div id="gear">1</div>
+          <div id="speed">000</div>
+          <strong>km/h</strong>
+          <div id="rpm"></div>
+        </div>
+        <div id="rev"></div>
+        <div id="scale"></div>
+        <div class="row between stats">
+          <span id="heat"><i data-icon="heat"></i><b></b></span
+          ><span id="fuel"><i data-icon="fuel"></i><b></b></span
+          ><span id="health"><i data-icon="engine"></i><b></b></span>
+        </div>
+      </section>
+      <div id="prompt">
+        <div id="alert"></div>
+        <button id="action"><kbd>E</kbd><b></b></button>
+      </div>
+      <section id="trans" class="panel">
+        <div class="row between"><small id="mode">MANUÁL</small><span id="surface"></span></div>
+        <div id="gate">
+          <svg viewBox="0 0 180 110"><path d="M26 26V84 M90 26V84 M154 26V84 M26 55H154" /></svg>
+          <div id="positions"></div>
+          <div id="stick"></div>
+        </div>
+        <div class="row between clutch">
+          <span><kbd>Q</kbd> Spojka</span>
+          <div class="bar"><b id="clutch"></b></div>
+        </div>
+      </section>
+    </div>
+    <dialog id="dialog"><div id="content"></div></dialog>
+    <div id="load">HREBEŇ <small>Načítavam horskú trasu…</small></div>
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>
