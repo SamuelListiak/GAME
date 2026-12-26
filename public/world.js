@@ -98,7 +98,7 @@ function gravel() {
     return t
   })
 }
-export function landscape(scene, route) {
+export function landscape(scene, route, quality = { shadow: 2048, detail: 54, range: 1 }) {
   const field = terrain(route),
     biome = route.map,
     winter = biome === 0,
@@ -109,7 +109,7 @@ export function landscape(scene, route) {
   scene.add(sun, sun.target, skyLight)
   sun.castShadow = true
   Object.assign(sun.shadow.camera, { left: -38, right: 38, top: 38, bottom: -38, near: 0.5, far: 170 })
-  sun.shadow.mapSize.set(2048, 2048)
+  sun.shadow.mapSize.set(quality.shadow, quality.shadow)
   sun.shadow.bias = -0.00023
   sun.shadow.normalBias = 0.027
   scene.fog = new T.FogExp2(0xc6d8e4, 0.0032)
@@ -214,15 +214,49 @@ export function landscape(scene, route) {
     ice: 0x91aec3,
   }
   const snowColor = new C([0xeff6ff, 0xd4a15f, 0x405336, 0x70685d, 0x51683c, 0x914622][biome])
-  function chunk(start) {
+  // All tiles share the same grid. Build its topology once.
+  function grid(dx, dy) {
+    const indices = []
+    for (let j = dy; j <= 128; j += dy)
+      for (let i = dx; i < cols.length; i += dx) {
+        const id = j * cols.length + i,
+          t = id - dy * cols.length
+        indices.push(t - dx, t, id, id, id - dx, t - dx)
+      }
+    return new T.Uint16BufferAttribute(indices, 1)
+  }
+  const fine = grid(1, 1),
+    coarse = grid(2, 4)
+  // Finite differences account for the road center moving between rows.
+  function normal(g, id) {
+    const { position: p, normal: n } = g.attributes
+    const l = id - (id % cols.length ? 1 : 0),
+      r = id + (id % cols.length === cols.length - 1 ? 0 : 1)
+    const a = id < cols.length ? id : id - cols.length,
+      b = id + cols.length >= p.count ? id : id + cols.length
+    const x = (p.getY(r) - p.getY(l)) / (p.getX(r) - p.getX(l))
+    const z = (p.getY(b) - p.getY(a) - x * (p.getX(b) - p.getX(a))) / (p.getZ(b) - p.getZ(a))
+    const f = 1 / Math.sqrt(1 + x * x + z * z)
+    n.setXYZ(id, -x * f, f, -z * f)
+  }
+  function* chunk(start) {
     const count = cols.length * 129,
       g = new T.BufferGeometry(),
       pos = new Float32Array(count * 3),
       color = pos.slice(),
       uv = new Float32Array(count * 2),
       surf = uv.slice(),
-      indices = []
+      col = new C()
     const record = { g, pos, color, surf, start }
+    for (const [key, buf, size] of [
+      ['position', pos, 3],
+      ['uv', uv, 2],
+      ['color', color, 3],
+      ['surface', surf, 2],
+      ['normal', pos.slice(), 3],
+    ])
+      g.setAttribute(key, new T.BufferAttribute(buf, size))
+    g.setIndex(fine)
     for (let j = 0; j <= 128; j++) {
       const s = start + j * ds,
         mid = route.center(s),
@@ -244,7 +278,7 @@ export function landscape(scene, route) {
           edge * (0.86 + 0.36 * n) + smooth(0, 1, n * 0.64 + f * 0.23 + dist * 0.09 - 0.5) * 0.8
         )
         const track = 1 - smooth(0.2, 0.52, abs(abs(d + 0.12 * sin(s * 0.42)) - 0.84))
-        const col = new C(palette[type]).multiplyScalar(0.62 + 0.52 * n + 0.25 * f)
+        col.set(palette[type]).multiplyScalar(0.62 + 0.52 * n + 0.25 * f)
         col.lerp(snowColor, route.bypass(x, s) ? 0 : white).multiplyScalar(1 - 0.22 * track)
         if (winter && s < 23 && dist > 2.65) col.lerp(snowColor, clamp((n - 0.42) * 2 + f * 0.6))
         col.toArray(color, id * 3)
@@ -258,46 +292,56 @@ export function landscape(scene, route) {
           for (let k = 0; k < 3; k++) color[id * 3 + k] *= trackShade(rut)
         }
         pos[id * 3 + 1] += 0.16 * ((i ? field.rut(s, i - 1) : 0) + field.rut(s, i + 1))
-        if (i && j) {
-          const t = id - cols.length
-          indices.push(t - 1, t, id, id, id - 1, t - 1)
-        }
       }
+      if (j % 4 === 3) yield
     }
-    for (const [key, buf, size] of [
-      ['position', pos, 3],
-      ['uv', uv, 2],
-      ['color', color, 3],
-      ['surface', surf, 2],
-    ])
-      g.setAttribute(key, new T.BufferAttribute(buf, size))
-    g.setIndex(indices)
-    g.computeVertexNormals()
+    for (let i = 0; i < count; i++) {
+      normal(g, i)
+      if (i % 2048 === 2047) yield
+    }
     const o = mesh(scene, g, groundMat)
     o.castShadow = false
+    o.userData = { fine, coarse, start }
     chunks.push(o)
-    const coarse = []
-    for (let j = 4; j <= 128; j += 4)
-      for (let i = 2; i < cols.length; i += 2) {
-        const id = j * cols.length + i,
-          t = id - 4 * cols.length
-        coarse.push(t - 2, t, id, id, id - 2, t - 2)
-      }
-    o.userData = { fine: g.index, coarse: new T.Uint16BufferAttribute(coarse, 1), start }
   }
   const built = new Set()
+  let building
   function load(s) {
-    for (
-      let i = max(-2, Math.floor(s / 32) - 5);
-      i <= min(Math.ceil(route.end / 32) + 1, Math.floor(s / 32) + 5);
-      i++
-    )
-      if (!built.has(i)) {
-        chunk(i * 32)
+    if (!building) {
+      const center = Math.floor(s / 32)
+      for (let i = max(-2, center - 6); i <= min(Math.ceil(route.end / 32) + 1, center + 6); i++) {
+        if (built.has(i)) continue
+        building = chunk(i * 32)
         built.add(i)
+        break
       }
+    }
+    if (!building) return
+    const until = performance.now() + 1.1
+    do {
+      if (building.next().done) {
+        building = null
+        break
+      }
+    } while (performance.now() < until)
   }
-  load(0)
+  for (let i = -2; i <= 5; i++) {
+    const tile = chunk(i * 32)
+    while (!tile.next().done) {}
+    built.add(i)
+  }
+  // Coalesce changed vertices into one upload range per attribute.
+  function dirty(attr, lo, hi) {
+    const range = attr.updateRanges[0],
+      start = lo * attr.itemSize,
+      end = (hi + 1) * attr.itemSize
+    if (range) {
+      const last = Math.max(range.start + range.count, end)
+      range.start = Math.min(range.start, start)
+      range.count = last - range.start
+    } else attr.addUpdateRange(start, end - start)
+    attr.needsUpdate = true
+  }
   function trackShade(depth) {
     return 1 - 0.52 * min(1, depth / 0.037)
   }
@@ -312,8 +356,15 @@ export function landscape(scene, route) {
           surf[id * 2] = 0.04
         }
       }
-      for (const name of ['position', 'color', 'surface']) g.attributes[name].needsUpdate = true
-      g.userData.dirty = true
+      const attrs = g.attributes
+      dirty(attrs.position, id - 1, id + 1)
+      dirty(attrs.color, id, id)
+      dirty(attrs.surface, id, id)
+      const lo = Math.max(0, id - 2 - cols.length),
+        hi = Math.min(attrs.position.count - 1, id + 2 + cols.length)
+      for (let j = id - cols.length; j <= id + cols.length; j += cols.length)
+        if (j >= 0 && j < attrs.position.count) for (let k = j - 2; k <= j + 2; k++) normal(g, k)
+      dirty(attrs.normal, lo, hi)
     }
   }
   const { obstacles, anchors, trees, rocks, sample } = field
@@ -398,7 +449,7 @@ export function landscape(scene, route) {
       x = route.center(s) + 3.6,
       y = route.height(x, s)
     box(scene, bark, x, y + 0.77, -s, 0.12, 1.65, 0.12)
-    label(scene, 'OBCHÁDZKA  ↗', x, y + 1.48, -s + 0.08, 2.1, 0.46, '#244632', '#e7eccf')
+    label(scene, 'DETOUR  ↗', x, y + 1.48, -s + 0.08, 2.1, 0.46, '#244632', '#e7eccf')
   }
   function batch(items, g, m, scale, shift) {
     items.sort((a, b) => a[2] - b[2])
@@ -563,13 +614,15 @@ export function landscape(scene, route) {
     }
     return { z, o, g, baseY, last: -1 }
   })
+  const boats = []
   function streams(p, t, cars) {
     for (const pool of pools) {
       const { z, o, g, baseY } = pool
       o.visible = abs(z - p.s) < 125
       if (!o.visible || t - pool.last < (abs(z - p.s) > 32 ? 0.15 : 0.033)) continue
       pool.last = t
-      const boats = [...cars.values()].filter((q) => abs(q.s - z) < 19 && abs(q.speed) > 0.2)
+      boats.length = 0
+      for (const q of cars.values()) if (abs(q.s - z) < 19 && abs(q.speed) > 0.2) boats.push(q)
       const { position, color } = g.attributes
       for (let i = 0; i < position.count; i++) {
         const x = position.getX(i),
@@ -594,13 +647,19 @@ export function landscape(scene, route) {
       g.computeVertexNormals()
     }
   }
+  const stormColor = new C(desert ? 0xba8151 : 0x879aab),
+    sunOffset = new V(-44, 54, 24),
+    iceColor = new C(0xffffff),
+    frost = new C(0xa6bac8),
+    pale = new C(0xc1cfdd)
   function update(p, air, dt, t, cars) {
     load(p.s)
-    for (const [o, hi, lo, range] of batches) o.visible = lo < p.s + range && hi > p.s - range
+    for (const [o, hi, lo, range] of batches)
+      o.visible = lo < p.s + range * quality.range && hi > p.s - range * quality.range
     for (const o of chunks) {
       const dist = abs(o.userData.start + 16 - p.s)
       o.visible = dist < 155
-      o.geometry.index = dist < 54 ? o.userData.fine : o.userData.coarse
+      o.geometry.index = dist < quality.detail ? o.userData.fine : o.userData.coarse
     }
     gust.value = air.wind
     windTime.value = t
@@ -618,16 +677,9 @@ export function landscape(scene, route) {
       else if (event.kind === 'slide') o.rotation.z = -min(4, event.age) * 2.1
       else o.scale.set(2.6, event.kind === 'trap' ? 0.025 : 0.31, 3)
     })
-    for (const o of chunks)
-      if (o.geometry.userData.dirty) {
-        o.geometry.computeVertexNormals()
-        o.geometry.userData.dirty = false
-      }
     const storm = air.fog * 0.82
     scene.fog.density = 0.0034 + 0.005 * air.fog + 0.019 * air.fog ** 4
-    scene.fog.color
-      .set(desert ? 0xf8dfb0 : biome === 5 ? 0xe1c8b0 : 0xd2dfe8)
-      .lerp(new C(desert ? 0xba8151 : 0x879aab), storm)
+    scene.fog.color.set(desert ? 0xf8dfb0 : biome === 5 ? 0xe1c8b0 : 0xd2dfe8).lerp(stormColor, storm)
     sun.color.set(desert ? 0xffce88 : biome === 5 ? 0xffbf79 : 0xffe6bf)
     mistMaterial.opacity = 0.12 + 0.59 * air.fog
     mistMaterial.color.copy(scene.fog.color)
@@ -638,13 +690,19 @@ export function landscape(scene, route) {
     sky.position.set(p.x, p.y, -p.s)
     sky.material.uniforms.time.value = t
     sky.material.uniforms.storm.value = storm
-    sun.position.copy(sky.position).add(new V(-44, 54, 24))
+    sun.position.copy(sky.position).add(sunOffset)
     sun.target.position.copy(sky.position)
     sun.intensity = 2.65 * (1 - storm)
     skyLight.intensity = 1.86 - storm * 0.55
-    snow.color.set(0xdce9f5).lerp(new C(0xffffff), accumulation.value)
-    pine.color.set(0x193a35).lerp(new C(0xa6bac8), accumulation.value * 0.58)
-    stone.color.set(0x626568).lerp(new C(0xc1cfdd), accumulation.value * 0.52)
+    snow.color.set(0xdce9f5).lerp(iceColor, accumulation.value)
+    pine.color.set(0x193a35).lerp(frost, accumulation.value * 0.58)
+    stone.color.set(0x626568).lerp(pale, accumulation.value * 0.52)
   }
-  return { update, sample, stamp, anchors, obstacles, field }
+  function shadows() {
+    if (sun.shadow.mapSize.x === quality.shadow) return
+    sun.shadow.map?.dispose()
+    sun.shadow.map = null
+    sun.shadow.mapSize.set(quality.shadow, quality.shadow)
+  }
+  return { update, sample, stamp, anchors, obstacles, field, shadows }
 }

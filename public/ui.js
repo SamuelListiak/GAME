@@ -23,8 +23,8 @@ export function notify(msg) {
 }
 export function instruments(p, build, route, change) {
   $('title').textContent = routes[route.map]
-  $('level').textContent = 'Expedícia ' + String(build.level + 1).padStart(2, '0')
-  $('mode').textContent = build.auto ? 'Poloautomat' : 'Manuál'
+  $('level').textContent = 'Expedition ' + String(build.level + 1).padStart(2, '0')
+  $('mode').textContent = build.auto ? 'Semi-auto' : 'Manual'
   $('rev').innerHTML = '<b></b>'.repeat(35)
   $('scale').innerHTML = Array.from('01234567', (v) => '<b>' + v + '</b>').join('')
   const positions = build.auto
@@ -65,16 +65,24 @@ export function instruments(p, build, route, change) {
   })
   let drag = false,
     last
+  let leverX,
+    leverY,
+    choice,
+    relative = false
   function select(e) {
     const r = gate.getBoundingClientRect(),
       x = clamp(((e.clientX - r.left) * 180) / r.width, 26, 154),
       y = clamp(((e.clientY - r.top) * 110) / r.height, 26, 84)
+    return choose(x, y)
+  }
+  function choose(x, y) {
     const col = Math.round((x - 26) / 64) * 64 + 26
     const mid = abs(y - 55) < 13 || abs(x - col) > 23
     move(mid ? x : col, mid ? 55 : y)
     return positions.find(([, cx, cy]) => !mid && cx === col && abs(cy - y) < 19)?.[0] ?? 0
   }
   gate.onpointerdown = (e) => {
+    if (relative) return
     gate.setPointerCapture(e.pointerId)
     drag = true
     p.leverHeld = true
@@ -82,9 +90,10 @@ export function instruments(p, build, route, change) {
     select(e)
   }
   gate.onpointermove = (e) => {
-    if (drag) select(e)
+    if (drag && !relative) select(e)
   }
   gate.onpointerup = (e) => {
+    if (relative || !drag) return
     drag = false
     p.leverHeld = false
     stick.style.transition = ''
@@ -97,7 +106,24 @@ export function instruments(p, build, route, change) {
     last = null
     stick.style.transition = ''
   }
-  return (air, action, warning) => {
+  const revBars = Array.from($('rev').children)
+  const speedDigits = document.createTextNode('')
+  const padding = document.createElement('b'),
+    rpmNumber = document.createElement('b')
+  $('speed').replaceChildren(padding, speedDigits)
+  $('rpm').replaceChildren(rpmNumber, 'RPM')
+  let lastSpeed = -1,
+    lastRpm = -1,
+    lastBand = -1
+  function write(el, text) {
+    if (el.textContent !== text) el.textContent = text
+  }
+  function stat(id, value, unit, warn) {
+    const target = $(id)
+    write(target.lastElementChild, Math.round(value) + unit)
+    target.classList.toggle('hot', warn)
+  }
+  function render(air, action, warning) {
     if (!drag && last !== p.gear) {
       last = p.gear
       positions.forEach(([g, x, y], i) => {
@@ -105,47 +131,80 @@ export function instruments(p, build, route, change) {
         if (g === last) move(x, y)
       })
     }
-    $('remaining').textContent =
-      Math.round(Math.hypot(route.end - p.s, route.center(route.end) - p.x)) + ' m'
+    write($('remaining'), Math.round(Math.hypot(route.end - p.s, route.center(route.end) - p.x)) + ' m')
     $('progress').style.width = 100 * clamp(p.s / route.end) + '%'
-    $('gear').textContent = gearName(p.gear)
-    const km = String(Math.round(abs(p.speed) * 3.6))
-    $('speed').innerHTML = '<b>' + '0'.repeat(Math.max(0, 3 - km.length)) + '</b>' + km
-    $('rpm').innerHTML = '<b>' + Math.round(p.rpm / 10) * 10 + '</b>ot./min'
-    Array.from($('rev').children).forEach(
-      (el, i) => (el.className = (i >= 26 ? 'danger ' : '') + (p.rpm > i * 200 ? 'on' : ''))
-    )
-    for (const [id, value, unit, warn] of [
-      ['heat', p.temp, ' °C', p.temp > 100],
-      [
-        'health',
-        Math.min(
-          p.engine,
-          p.frame,
-          p.tank,
-          p.gearbox,
-          p.steering,
-          p.suspension,
-          p.drive,
-          p.radiator,
-          p.battery,
-          p.lamps,
-          ...p.tires
-        ),
-        ' %',
-        p.engine < 45 || p.frame < 45 || p.tires.includes(0),
-      ],
-      ['fuel', p.fuel, ' %', p.fuel < 20],
-    ]) {
-      $(id).lastElementChild.textContent = Math.round(value) + unit
-      $(id).classList.toggle('hot', warn)
+    write($('gear'), gearName(p.gear))
+    const km = Math.round(abs(p.speed) * 3.6),
+      rpm = Math.round(p.rpm / 10) * 10,
+      band = Math.ceil(p.rpm / 200)
+    if (lastSpeed !== km) {
+      lastSpeed = km
+      speedDigits.data = String(km)
+      padding.textContent = km < 10 ? '00' : km < 100 ? '0' : ''
     }
+    if (lastRpm !== rpm) {
+      lastRpm = rpm
+      rpmNumber.textContent = rpm
+    }
+    if (lastBand !== band) {
+      for (let i = 0; i < revBars.length; i++) {
+        const bar = revBars[i],
+          name = (i >= 26 ? 'danger ' : '') + (i < band ? 'on' : '')
+        if (bar.className !== name) bar.className = name
+      }
+      lastBand = band
+    }
+    stat('heat', p.temp, ' °C', p.temp > 100)
+    stat(
+      'health',
+      Math.min(
+        p.engine,
+        p.frame,
+        p.tank,
+        p.gearbox,
+        p.steering,
+        p.suspension,
+        p.drive,
+        p.radiator,
+        p.battery,
+        p.lamps,
+        ...p.tires
+      ),
+      ' %',
+      p.engine < 45 || p.frame < 45 || p.tires.includes(0)
+    )
+    stat('fuel', p.fuel, ' %', p.fuel < 20)
     $('clutch').style.width = p.clutch * 100 + '%'
-    $('surface').textContent = surfaces[p.contacts[0]?.type || 'road'][0]
+    write($('surface'), surfaces[p.contacts[0]?.type || 'road'][0])
     $('action').hidden = !action
-    $('action').lastElementChild.textContent = action?.name || ''
-    $('alert').textContent = warning
+    write($('action').lastElementChild, action?.[1] || '')
+    write($('alert'), warning)
   }
+  render.begin = () => {
+    if (drag) return
+    const slot = positions.find((q) => q[0] === p.gear) || positions.at(-1)
+    leverX = slot[1]
+    leverY = slot[2]
+    choice = slot[0]
+    drag = relative = p.leverHeld = true
+    stick.style.transition = 'none'
+    gate.classList.add('shifting')
+  }
+  render.drag = (dx, dy) => {
+    if (!relative) return
+    leverX = clamp(leverX + dx, 26, 154)
+    leverY = clamp(leverY + dy, 26, 84)
+    choice = choose(leverX, leverY)
+  }
+  render.end = (commit) => {
+    if (!relative && commit) return
+    const shifting = relative
+    relative = false
+    gate.classList.remove('shifting')
+    gate.onpointercancel()
+    if (commit && shifting) change(choice)
+  }
+  return render
 }
 export function modal(title, tag, description, options) {
   const dialog = $('dialog')

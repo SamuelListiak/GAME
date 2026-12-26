@@ -18,27 +18,28 @@ import {
   min,
   max,
 } from './sim.js'
+import { driving, styleFor } from './tuning.js'
 import { terrain } from './terrain.js'
 export const inventory = ['spare', 'can', 'kit', 'strap', 'jack', 'aid']
 export const itemNames = {
-  spare: 'Rezerva',
-  can: 'Kanister',
-  kit: 'Náradie',
-  strap: 'Ťažný popruh',
-  jack: 'Zdvihák',
-  aid: 'Núdzová súprava',
+  spare: 'Spare tire',
+  can: 'Fuel can',
+  kit: 'Tools',
+  strap: 'Tow strap',
+  jack: 'Jack',
+  aid: 'Emergency kit',
 }
 export const parts = {
-  engine: 'Motor',
-  frame: 'Podvozok',
-  tank: 'Nádrž',
-  gearbox: 'Prevodovka',
-  suspension: 'Pruženie',
-  steering: 'Riadenie',
-  radiator: 'Chladič',
-  battery: 'Batéria',
-  drive: 'Pohon',
-  lamps: 'Svetlá',
+  engine: 'Engine',
+  frame: 'Chassis',
+  tank: 'Tank',
+  gearbox: 'Transmission',
+  suspension: 'Suspension',
+  steering: 'Steering',
+  radiator: 'Radiator',
+  battery: 'Battery',
+  drive: 'Drivetrain',
+  lamps: 'Lights',
 }
 export const dist = (a, b) => hypot(a.x - b.x, a.s - b.s)
 export function closestDrop(u, drops) {
@@ -62,11 +63,12 @@ export function normalize(build = {}) {
   const b = { ...defaults }
   for (const key of ['power', 'susp', 'auto', 'winch', 'suv', 'diff', 'rubber'])
     b[key] = clamp(
-      Math.trunc(Number(build[key]) || 0),
+      Number.isFinite(build[key]) ? Math.trunc(build[key]) : Number(build[key] === true),
       0,
       ['power', 'susp'].includes(key) ? 4 : key === 'rubber' ? 3 : 1
     )
   b.level = Number.isSafeInteger(build.level) && build.level >= 0 ? build.level : 0
+  b.style = styleFor(build.style, b.suv)
   return b
 }
 export function createRoom(level = 0, seed = 0) {
@@ -74,7 +76,11 @@ export function createRoom(level = 0, seed = 0) {
     world = terrain(route),
     players = new Map(),
     cars = new Map()
-  const drops = []
+  const drops = [],
+    list = [],
+    climate = {},
+    conditions = {},
+    parked = { Space: true, KeyQ: true }
   let time = 0,
     tick = 0,
     nextDrop = 1
@@ -116,6 +122,7 @@ export function createRoom(level = 0, seed = 0) {
     }
     players.set(id, player)
     cars.set(id, p)
+    list.push(p)
     profile()
     return player
   }
@@ -139,6 +146,7 @@ export function createRoom(level = 0, seed = 0) {
     }
     players.delete(id)
     cars.delete(id)
+    list.splice(list.indexOf(own), 1)
     profile()
   }
   function nearest(u, limit = 3.25) {
@@ -178,7 +186,10 @@ export function createRoom(level = 0, seed = 0) {
     if (!own || (u.paused && msg.type !== 'input')) return
     if (msg.type === 'input') {
       u.keys = Object.fromEntries(
-        ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyF', 'Space', 'run'].map((k) => [k, !!msg.keys?.[k]])
+        ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyF', 'Space', 'run', 'assist'].map((k) => [
+          k,
+          !!msg.keys?.[k],
+        ])
       )
       u.paused = !!msg.paused
       if (Number.isFinite(msg.yaw)) u.yaw = clamp(msg.yaw, -1e5, 1e5)
@@ -187,14 +198,14 @@ export function createRoom(level = 0, seed = 0) {
     }
     if (msg.type === 'seat') {
       if (p) {
-        if (hypot(p.vx, p.vs) > 0.65) return 'Najprv zastav'
-        if (!exit(u, p)) return 'Dvere sú zablokované'
+        if (hypot(p.vx, p.vs) > 0.65) return 'Stop first'
+        if (!exit(u, p)) return 'Doors blocked'
       } else {
-        if (!other) return 'Pristúp k autu'
-        if (other.result || other.fall) return 'Vozidlo je mimo jazdy'
-        if (other.driver) return 'Vozidlo je obsadené'
-        if (u.carry) return 'Najprv odlož výbavu do vozidla'
-        if (hypot(other.vx, other.vs) > 0.7) return 'Vozidlo je v pohybe'
+        if (!other) return 'Move closer to a vehicle'
+        if (other.result || other.fall) return 'Vehicle unavailable'
+        if (other.driver) return 'Seat occupied'
+        if (u.carry) return 'Stow your equipment first'
+        if (hypot(other.vx, other.vs) > 0.7) return 'Vehicle in motion'
         u.seat = other.id
         u.keys = {}
         other.driver = u.id
@@ -204,7 +215,7 @@ export function createRoom(level = 0, seed = 0) {
     }
     if (msg.type === 'help') {
       own.help = !own.help
-      return own.help ? 'SOS vyslané' : 'SOS zrušené'
+      return own.help ? 'SOS sent' : 'SOS canceled'
     }
     if (msg.type === 'light' && p) {
       p.lights = !p.lights
@@ -218,17 +229,17 @@ export function createRoom(level = 0, seed = 0) {
     if (msg.type === 'rope' && other) {
       if (other.hook) {
         other.hook = null
-        return 'Lano odpojené'
+        return 'Tow line detached'
       }
-      if (route.caution(other.s)) return 'Úsek bez kotvenia'
+      if (route.caution(other.s)) return 'No anchors here'
       const buddy = [...cars.values()].find(
         (c) => c !== other && c.help && !c.hook && dist(c, other) < 21 && !route.caution(c.s)
       )
       if (buddy && (other.strap || other.build.winch)) {
         other.hook = { id: buddy.id, strap: !other.build.winch, length: other.build.winch ? 5.3 : 6.7 }
-        return 'Pripojené vozidlo ' + buddy.id
+        return 'Attached to vehicle ' + buddy.id
       }
-      if (!other.build.winch) return 'Na popruh potrebuješ vozidlo so SOS'
+      if (!other.build.winch) return 'Find a vehicle requesting help'
       const anchor = world.anchors
         .filter(
           (o) =>
@@ -237,15 +248,20 @@ export function createRoom(level = 0, seed = 0) {
             (o.x - other.x) * sin(other.yaw) + (o.s - other.s) * cos(other.yaw) > dist(o, other) * 0.35
         )
         .sort((a, b) => dist(a, other) - dist(b, other))[0]
-      if (!anchor) return 'Vpredu nie je kotva'
+      if (!anchor) return 'No anchor ahead'
       other.hook = { x: anchor.x, s: anchor.s, length: 2 }
-      return 'Navijak ukotvený'
+      return 'Winch attached'
     }
     if (p) {
-      if (msg.type === 'use' && p.stalled && p.gear === 0) {
-        if (!p.battery || p.water > 0.5) return 'Skontroluj batériu a hĺbku vody'
+      if (msg.type === 'use' && p.stalled) {
+        if (!p.engine || !p.fuel) return 'Check the engine and fuel'
+        if (!p.battery || p.water > 0.5) return 'Check battery and water depth'
         p.stalled = false
-        return 'Motor naštartovaný'
+        p.lug = 0
+        p.rpm = driving.idle
+        p.clutch = 1
+        p.shift = 0.45
+        return 'Engine restarted'
       }
       return
     }
@@ -254,7 +270,7 @@ export function createRoom(level = 0, seed = 0) {
         s = u.s + 0.58 * cos(u.yaw)
       drops.push({ x, s, key: u.carry, id: nextDrop++ })
       u.carry = null
-      return 'Predmet položený'
+      return 'Item dropped'
     }
     if (msg.type === 'use' && !u.carry) {
       const drop = closestDrop(u, drops)
@@ -267,45 +283,45 @@ export function createRoom(level = 0, seed = 0) {
       if (index >= 0) {
         u.carry = inventory[index]
         u.used.push(index)
-        return itemNames[u.carry] + ' · prenes k vozidlu'
+        return itemNames[u.carry] + ' · carry to a vehicle'
       }
     }
-    if (!other) return 'Pristúp bližšie k vozidlu'
-    if (hypot(other.vx, other.vs) > 0.7) return 'Počkaj na zastavenie'
+    if (!other) return 'Move closer to the vehicle'
+    if (hypot(other.vx, other.vs) > 0.7) return 'Wait for the vehicle to stop'
     if (msg.type === 'take' && !u.carry && inventory.includes(msg.key) && other[msg.key]) {
       u.carry = msg.key
       other[msg.key] = false
       return itemNames[msg.key]
     }
     if (msg.type === 'stow' && u.carry) {
-      if (other[u.carry]) return 'Vozidlo už má tento predmet'
+      if (other[u.carry]) return 'Already on board'
       other[u.carry] = true
       u.carry = null
       profile()
-      return 'Výbava pripevnená'
+      return 'Equipment stowed'
     }
     if (msg.type !== 'use' || !u.carry) return
     const key = u.carry
     if (key === 'can') {
-      if (other.fuel > 99) return 'Plná nádrž · G na uloženie'
+      if (other.fuel > 99) return 'Full tank · G to stow'
       other.fuel = min(100, other.fuel + 45)
     } else if (key === 'spare') {
-      if (!other.jack) return 'Najprv pripevni zdvihák cez G'
+      if (!other.jack) return 'Mount a jack with G first'
       const worst = min(...other.tires)
-      if (worst >= 99) return 'Pneumatiky sú v poriadku'
+      if (worst >= 99) return 'Tires in good condition'
       other.tires[other.tires.indexOf(worst)] = 100
     } else if (key === 'kit' || key === 'aid') {
       const options = key === 'aid' ? ['battery', 'radiator', 'engine'] : Object.keys(parts)
       const part = options.sort((a, b) => other[a] - other[b])[0]
-      if (other[part] >= 99) return 'Bez poškodenia · G na uloženie'
+      if (other[part] >= 99) return 'No damage · G to stow'
       other[part] = 100
       if (part === 'engine' || part === 'radiator') other.temp = 74
       if (part === 'frame') other.dent.fill(0)
       u.carry = null
-      return parts[part] + ' · opravené'
+      return parts[part] + ' · repaired'
     } else return action(u, { type: 'stow' })
     u.carry = null
-    return 'Hotovo'
+    return 'Done'
   }
   function available(u) {
     let n = -1,
@@ -384,16 +400,22 @@ export function createRoom(level = 0, seed = 0) {
     }
   }
   function advance(dt) {
-    const list = [...cars.values()]
-    if (!list.length || [...players.values()].every((u) => u.paused)) return
+    let active = false
+    for (const u of players.values())
+      if (!u.paused) {
+        active = true
+        break
+      }
+    if (!active) return
     time += dt
     tick++
     if (tick % 90 === 0) profile()
-    const air = weather(time, 0, route.map)
+    const air = weather(time, 0, route.map, climate)
     world.climate(time + seed, air, dt)
     for (const u of players.values()) if (!u.seat && !u.paused) walk(u, dt)
     for (const p of list) {
-      p.pull = { x: 0, s: 0 }
+      p.pull ??= {}
+      p.pull.x = p.pull.s = 0
       p.towed = false
     }
     for (const p of list) tow(p)
@@ -403,13 +425,14 @@ export function createRoom(level = 0, seed = 0) {
         p.fall += dt
         p.roll += dt * 3.4
         p.y += dt * (2.5 - p.fall * 6)
-        if (p.fall > 1.42) p.result = 'Pád z trate'
+        if (p.fall > 1.42) p.result = 'Off the trail'
         continue
       }
+      parked.Space = !p.towed && !p.hook
       const driver = players.get(p.driver),
-        keys = driver && !driver.paused ? driver.keys : { Space: !p.towed && !p.hook, KeyQ: true }
+        keys = driver && !driver.paused ? driver.keys : parked
       p.brake = !!(keys.KeyS || keys.Space)
-      const localAir = localWeather(time, p.s, route.map)
+      const localAir = localWeather(time, p.s, route.map, conditions)
       step(p, keys, dt, route, p.build, localAir, world.sample, p.pull)
       world.crack(p, p.build)
       for (const o of world.near(p.s)) collision(p, o, p.build)
@@ -420,7 +443,7 @@ export function createRoom(level = 0, seed = 0) {
         p.contacts.forEach(world.stamp)
         p.track = p.travel
       }
-      if (!p.frame) p.result = 'Zničený podvozok'
+      if (!p.frame) p.result = 'Chassis destroyed'
       else if (p.s >= route.end - 1 && abs(route.offset(p.x, p.s)) < 4 && !p.fall) p.result = 'win'
       if (p.result) {
         p.vx = p.vs = p.speed = p.spin = 0

@@ -12,6 +12,13 @@ try {
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(message.text())
   })
+  await page.route('**/main.js', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({
+      response,
+      body: (await response.text()) + ';window.look=()=>rig.angles;window.options=settings',
+    })
+  })
   await page.goto('http://127.0.0.1:' + (process.env.PORT || 5173) + '/?room=live-check')
   await page.waitForSelector('#load', { state: 'detached', timeout: 60000 })
   const frames = await page.evaluate(async () => {
@@ -30,7 +37,39 @@ try {
   await page.waitForFunction(() => document.getElementById('gear').textContent === '2', null, {
     timeout: 60000,
   })
-  await page.keyboard.press('Control')
+  await page.mouse.click(400, 265)
+  await page.waitForFunction(() => document.pointerLockElement?.id === 'view')
+  const [before, after, inverted] = await page.evaluate(() => {
+    const move = () =>
+      document.dispatchEvent(new MouseEvent('mousemove', { movementX: 20, movementY: 20 }))
+    // Sample all deltas within one task so a native cursor warp cannot interleave.
+    const before = look()
+    move()
+    const after = look()
+    options.invert = true
+    options.sensitivity = 2
+    move()
+    return [before, after, look()]
+  })
+  assert(after[0] < before[0] && after[1] > before[1])
+  assert(inverted[1] < before[1])
+  await page.keyboard.down('v')
+  const fixed = await page.evaluate(() => look())
+  // Playwright's absolute mouse warps vary across headless platforms under pointer lock.
+  await page.evaluate(() =>
+    document.dispatchEvent(new MouseEvent('mousemove', { movementX: 0, movementY: -80 }))
+  )
+  assert.equal(await page.locator('#stick').evaluate((el) => el.style.top), '26px')
+  assert.deepEqual(await page.evaluate(() => look()), fixed)
+  await page.keyboard.up('v')
+  await page.waitForFunction(() => document.querySelector('#gear').textContent === '1')
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !document.pointerLockElement && document.querySelector('dialog').open)
+  await page.locator('#content button.primary').click()
+  await page.waitForFunction(
+    () => document.pointerLockElement?.id === 'view' && !document.querySelector('dialog').open
+  )
+  console.log('Pointer lock, V shift, pause, click to resume passed')
   await page.keyboard.down('w')
   await page.waitForFunction(() => Number(document.getElementById('speed').innerText) > 1, null, {
     timeout: 60000,

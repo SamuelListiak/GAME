@@ -66,12 +66,17 @@ try {
         await page.keyboard.down(key)
         try {
           await page.waitForFunction(condition, null, { timeout: 6000 })
+        } catch (error) {
+          console.log('Walk stopped', key, await page.evaluate(() => readGame().me))
+          throw error
         } finally {
           await page.keyboard.up(key)
         }
       }
-      await walk('w', () => readGame().me.s > 7.38)
-      await walk('d', () => readGame().me.x > 6.05)
+      // Clear the stand's 1.84 m walk collision radius before crossing its center.
+      await walk('w', () => readGame().me.s > 7.59)
+      await walk('d', () => readGame().me.x > 6.08)
+      await page.waitForFunction(() => document.querySelector('#action').innerText.includes('Fuel can'))
       await page.keyboard.press('e')
       await page.waitForFunction(() => readGame().me.carry === 'can', null, { timeout: 3000 })
       await walk('a', () => readGame().me.x < 0.18)

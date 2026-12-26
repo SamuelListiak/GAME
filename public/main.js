@@ -1,3 +1,6 @@
+import { upgrades, tirePrices } from './tuning.js'
+import { settings, preferences, presets, guide } from './settings.js'
+import { receive, interpolate } from './interpolation.js'
 import * as T from '/three.js'
 import {
   localWeather,
@@ -20,10 +23,11 @@ import { car, camp, equipment } from './models.js'
 import { particles, cameraRig, audio } from './effects.js'
 import { $, notify, instruments, modal } from './ui.js'
 
-import { profile, equip, complete } from './progress.js'
-const build = profile(JSON.parse(localStorage.getItem('hreben1') || '{}'))
+import { build, session, reconnect } from './lobby.js'
+import { equip, complete } from './progress.js'
+$('hud').hidden = false
 const save = () => localStorage.setItem('hreben1', JSON.stringify(build))
-const route = mountain(build.level, [build]),
+const route = mountain(session.map, [build]),
   scene = new T.Scene(),
   camera = new T.PerspectiveCamera(55, 1, 0.05, 525)
 scene.add(camera)
@@ -32,25 +36,29 @@ const renderer = new T.WebGLRenderer({
   antialias: true,
   powerPreference: 'high-performance',
 })
-renderer.shadowMap.enabled = true
+const quality = { ...presets[settings.preset] }
+let resolution = min(devicePixelRatio, quality.scale),
+  slowFrames = 0
+renderer.shadowMap.enabled = !!quality.shadow
 renderer.shadowMap.type = T.PCFSoftShadowMap
-let quality = min(devicePixelRatio, 1.3)
+
 function resize() {
   camera.aspect = innerWidth / innerHeight
   camera.updateProjectionMatrix()
-  renderer.setPixelRatio(quality)
+  renderer.setPixelRatio(resolution)
   renderer.setSize(innerWidth, innerHeight, false)
 }
 onresize = resize
 resize()
-const world = landscape(scene, route),
+const world = landscape(scene, route, quality),
   supplies = camp(scene, route, world)
 const rig = cameraRig(camera, $('view'), route),
-  effects = particles(scene),
+  effects = particles(scene, quality),
   sound = audio()
-let paused = false,
+let ready = false,
+  warming = false,
+  paused = false,
   finished = false,
-  mute = false,
   me,
   own,
   id,
@@ -79,21 +87,37 @@ const send = (data) => {
   if (net?.readyState === 1) net.send(JSON.stringify(data))
 }
 function input() {
+  keys.assist = settings.assist
   send({ type: 'input', keys, paused, yaw: footYaw, lever: view.leverHeld })
 }
 function disengage() {
   keys = {}
+  hud?.end(false)
   input()
 }
 function pause() {
   paused = true
+  if (document.pointerLockElement) document.exitPointerLock()
   disengage()
   sound.update(p, air, true)
+}
+function lock() {
+  if (!me || paused || finished || document.pointerLockElement) return
+  try {
+    $('view')
+      .requestPointerLock()
+      ?.catch(() => notify('Click the trail to capture the mouse'))
+  } catch {
+    notify('Pointer lock unavailable')
+  }
 }
 function resume() {
   paused = false
   $('dialog').close()
+  lastFrame = performance.now()
+  frames = total = 0
   disengage()
+  lock()
 }
 function setupHud() {
   $('positions').replaceChildren()
@@ -123,16 +147,26 @@ function snapshot(data) {
   cars.clear()
   for (const q of data.cars) {
     cars.set(q.id, q)
-    if (!models.has(q.id)) {
-      const model = car(scene, q.build.suv, q.id !== id, q.build.rubber)
-      models.set(q.id, { model, pose: { ...q }, line: rope() })
+    const prior = models.get(q.id)
+    if (prior && prior.version !== q.version) {
+      prior.model.dispose()
+      scene.remove(prior.line)
+      prior.line.geometry.dispose()
+      prior.line.material.dispose()
+      models.delete(q.id)
     }
+    if (!models.has(q.id)) {
+      const model = car(scene, q.build.suv, q.id !== id, q.build.rubber, q.build.style)
+      models.set(q.id, { model, version: q.version, pose: { ...q }, display: { ...q }, line: rope() })
+    }
+    receive(models.get(q.id), q, time)
   }
   const activeModel = models.get(u.seat || id).model
   for (const [key, o] of models) {
     if (o.model !== activeModel && o.model.lights.length) o.model.transferLights(activeModel)
     if (!cars.has(key)) {
-      scene.remove(o.model.g, o.line)
+      o.model.dispose()
+      scene.remove(o.line)
       o.line.geometry.dispose()
       o.line.material.dispose()
       models.delete(key)
@@ -192,64 +226,106 @@ function snapshot(data) {
       scene.remove(o.g)
       people.delete(key)
     }
-  $('players').textContent = (room ? 'Skupina' : 'Online') + ' · ' + cars.size
-  $('load')?.remove()
+  session.host = data.host
+  const label =
+    (session.host === id ? 'Host' : 'Online') +
+    ' · ' +
+    data.online +
+    '/' +
+    session.limit +
+    ' · ' +
+    session.code
+  if ($('players').textContent !== label) $('players').textContent = label
+  if (!warming) {
+    warming = true
+    renderer.compileAsync(scene, camera).then(() => {
+      ready = true
+      lastFrame = performance.now()
+    })
+  }
   if (own.result) result()
 }
-function connect() {
-  net = new WebSocket(
-    (location.protocol === 'https:' ? 'wss://' : 'ws://') +
-      location.host +
-      '/?map=' +
-      route.map +
-      '&room=' +
-      encodeURIComponent(room)
-  )
-  net.onopen = () => send({ type: 'join', build })
-  net.onmessage = (e) => {
+function accept(data) {
+  id = data.id
+  session.host = data.host
+  world.field.applyTracks(data.tracks, world.stamp)
+  input()
+}
+function connect(socket) {
+  net = socket
+  socket.onopen = () => send({ type: 'resume', token: session.token })
+  socket.onmessage = (e) => {
     const data = JSON.parse(e.data)
+    if (data.restarted) {
+      finished = false
+      const old = models.get(id)
+      if (old) {
+        old.model.dispose()
+        scene.remove(old.line)
+        old.line.geometry.dispose()
+        old.line.material.dispose()
+        models.delete(id)
+      }
+      me = null
+      paused = false
+      $('dialog').close()
+      disengage()
+      return
+    }
+    if (data.error) {
+      socket.onclose = null
+      finished = true
+      pause()
+      modal('Session ended', 'Disconnected', '<p>Return to the menu to join a new expedition.</p>', [
+        ['Main menu', quit, true],
+      ])
+      return
+    }
     if (data.replay) return world.field.applyTracks(data.replay, world.stamp)
-    if (data.id) {
-      id = data.id
-      world.field.applyTracks(data.tracks, world.stamp)
-      input()
-    } else if (data.notice) notify(data.notice)
+    if (data.id) accept(data)
+    else if (data.notice) notify(data.notice)
     else snapshot(data)
   }
-  net.onclose = (e) => {
+  socket.onclose = () => {
     if (finished) return
-    $('players').textContent = 'Odpojené'
-    notify(e.code === 1013 ? 'Miestnosť je plná' : 'Spojenie prerušené · nový štart v tábore')
-    setTimeout(connect, 3200)
+    disengage()
+    $('players').textContent = 'Reconnecting…'
+    setTimeout(() => connect(reconnect()), 900)
   }
 }
-connect()
+function leave() {
+  net.onclose = null
+  send({ type: 'leave' })
+  net.close()
+}
+function resetRun() {
+  send({ type: 'restart', build })
+}
+function quit() {
+  leave()
+  location.assign('/')
+}
+addEventListener('pagehide', leave)
+connect(session.socket)
+accept(session)
 setInterval(input, 120)
-const upgrades = [
-  ['susp', 'Zosilnený podvozok', 'Odolnejšie pruženie', 170, 4],
-  ['power', 'Úprava motora', '+16 % výkonu', 230, 4],
-  ['diff', 'Uzávierka diferenciálu', 'Záber pri preklze', 260, 1],
-  ['auto', 'Prevodovka Low / High', 'Ochrana motora', 350, 1],
-  ['winch', 'Navijak', 'Kotvenie a odťah', 240, 1],
-  ['suv', 'Tatrail 4×4', 'Pohon oboch náprav', 720, 1],
-]
-const credits = () => build.credits + ' kr.'
+const credits = () => build.credits + ' cr'
 function tireChoices(reward) {
   return tireNames
     .map((name, i) => {
-      const price = [0, 190, 290, 290][i],
+      const price = tirePrices[i],
         owned = build.sets.includes(i)
       if (reward && owned) return null
       return [
         name +
           '<strong>' +
           (i === build.rubber
-            ? 'Obuté'
+            ? 'Fitted'
             : reward
-              ? ['', 'Skaly a šotolina', 'Hlboké blato', 'Sneh a ľad'][i]
+              ? ['', 'Rock and gravel', 'Deep mud', 'Snow and ice'][i]
               : owned
-                ? 'Obuť'
-                : price + ' kr.') +
+                ? 'Fit'
+                : price + ' cr') +
           '</strong>',
         i === build.rubber || (!reward && !owned && price > build.credits)
           ? null
@@ -259,7 +335,7 @@ function tireChoices(reward) {
                 equip(build, i)
                 if (!owned) build.credits -= price
                 save()
-                location.reload()
+                resetRun()
               }
             },
       ]
@@ -267,98 +343,73 @@ function tireChoices(reward) {
     .filter(Boolean)
 }
 function shop() {
-  modal('Dielňa', credits(), '<p>Nákup sa uloží a vozidlo sa pripraví v tábore.</p>', [
+  modal('Workshop', credits(), '<p>Purchases are saved and your vehicle returns to camp.</p>', [
     ...tireChoices(false),
     ...upgrades.map(([key, title, desc, cost, limit]) => [
-      title + '<strong>' + (build[key] >= limit ? 'MAX' : cost + ' kr.') + '</strong>',
+      title + '<strong>' + (build[key] >= limit ? 'MAX' : cost + ' cr') + '</strong>',
       build[key] < limit && build.credits >= cost
         ? () => {
             build.credits -= cost
             build[key]++
             if (key === 'suv') build.damage = { tires: build.damage?.tires }
             save()
-            location.reload()
+            resetRun()
           }
         : null,
     ]),
-    ['Späť', menu],
+    ['Back', menu],
   ])
 }
 function menu() {
-  if (!me || finished || p.fall) return
+  if (!me || finished) return
   pause()
   const atCamp = hypot(own.x, own.s) < 10 && me.seat === id
   modal(
-    'Expedícia',
-    'Hrebeň • ' + credits(),
-    '<p>' + routes[route.map] + ' · ' + (room ? 'Skupinová jazda' : 'Verejná jazda') + '</p>',
+    'Paused',
+    'Ridgeline • ' + credits(),
+    '<p>' + routes[route.map] + ' · ' + 'Invite code ' + session.code + '</p>',
     [
-      ['Pokračovať <span>Esc</span>', resume, true],
-      ['Stav vozidla a výbava', statusPanel],
-      ['Dielňa ' + (atCamp ? '' : '· iba v tábore'), atCamp ? shop : null],
-      ['Ovládanie a pomoc', controls],
+      ['Resume <span>Esc</span>', resume, true],
+      ['Diagnostics & cargo', statusPanel],
       [
-        'Zvuk · ' + (mute ? 'vypnutý' : 'zapnutý'),
-        () => {
-          mute = !mute
-          menu()
-        },
+        'Settings',
+        () =>
+          preferences(menu, () => {
+            Object.assign(quality, presets[settings.preset])
+            renderer.shadowMap.enabled = !!quality.shadow
+            resolution = min(devicePixelRatio, quality.scale)
+            slowFrames = 0
+            world.shadows()
+            resize()
+          }),
       ],
-      ['Začať výstup odznova', restart],
+      ['Workshop ' + (atCamp ? '' : '· at camp only'), atCamp ? shop : null],
+      ['Controls', controls],
+      ['Restart expedition', restart],
+      ['Quit to Menu', quit],
     ]
   )
 }
 function restart() {
   pause()
   modal(
-    'Návrat do tábora',
-    'Opustiť výstup',
-    '<p>Stratíš prejdenú vzdialenosť a výbavu z tejto jazdy. Získané vylepšenia a kredity zostanú.</p>',
+    'Return to camp',
+    'Restart expedition',
+    '<p>This clears the current distance and cargo. Your credits and upgrades stay with you.</p>',
     [
-      ['Začať znova', () => location.reload(), true],
-      ['Späť', menu],
+      ['Restart', () => resetRun(), true],
+      ['Back', menu],
     ]
   )
 }
 function controls() {
   if (finished || !me) return
   pause()
-  const commands = [
-    ['W / W + F', 'Plyn / polovičný plyn. V R cúvaš.'],
-    ['A D / S / Space', 'Riadenie, brzda, ručná brzda'],
-    ['Shift / Ctrl / Q', 'Vyšší stupeň, nižší stupeň, spojka. Pákou môžeš radiť aj myšou.'],
-    ['N + E', 'Po zhasnutí zaraď neutrál a naštartuj.'],
-    ['C / myš / koliesko', 'Kamera, rozhľad ťahaním, vzdialenosť. L prepína svetlá.'],
-    ['R', 'Zastav a vystúp. Pri voľnom aute nastúp. Pešo máš iba pohľad z očí.'],
-    ['WASD / Shift', 'Pešo sa pohybuj, podrž Shift na beh. Rozhliadni sa myšou alebo šípkami.'],
-    [
-      'E',
-      'Zdvihni predmet zo stojana. Pri aute ho použi na doplnenie, opravu alebo výmenu. Na rezervu treba uložený zdvihák.',
-    ],
-    ['X', 'Polož nesený predmet na zem. Môže ho zobrať aj spoluhráč.'],
-    [
-      'G / I',
-      'Ulož do najbližšieho auta / skontroluj ho a vyber náklad. Pomôcť môžeš aj inému vodičovi.',
-    ],
-    [
-      'H / B',
-      'SOS pre vlastné auto / pripoj či odpoj lano. Pri vozidle s popruhom alebo navijakom hľadaj SOS do 21 m. Navijak sa chytá aj o kotvy vpredu.',
-    ],
-    [
-      'Esc',
-      'Menu a dielňa v tábore. Na vrchole si vyber jednu úpravu alebo opravu. Zelené šípky ukazujú obchádzky.',
-    ],
-  ]
-  modal(
-    'Ovládanie',
-    'Príručka jazdca',
-    commands.map(([key, text]) => '<p><strong>' + key + '</strong>　' + text + '</p>').join(''),
-    [['Pokračovať', resume, true]]
-  )
+  guide(resume, 'Resume')
 }
 const stats = (q) => [
   ...Object.entries(parts).map(([k, name]) => [name, q[k], k]),
-  ...q.tires.map((v, i) => [['Ľavá predná', 'Pravá predná', 'Ľavá zadná', 'Pravá zadná'][i], v, i]),
+  ...q.tires.map((v, i) => [['Front left', 'Front right', 'Rear left', 'Rear right'][i], v, i]),
 ]
 function nearby() {
   if (me.seat) return cars.get(me.seat)
@@ -370,53 +421,54 @@ function statusPanel() {
   if (!me || finished) return
   const q = nearby()
   if (!q) {
-    notify(me.carry ? itemNames[me.carry] : 'Pristúp k autu')
+    notify(me.carry ? itemNames[me.carry] : 'Move closer to a vehicle')
     return
   }
   pause()
   const cargo = inventory.filter((k) => q[k])
   modal(
-    'Diagnostika',
-    q.id === id ? 'Moje vozidlo' : 'Vozidlo ' + q.id,
+    'Diagnostics',
+    q.id === id ? 'My vehicle' : 'Vehicle ' + q.id,
     '<p>' +
       tireNames[q.build.rubber] +
       ' · ' +
       Math.round(q.fuel) +
-      ' % paliva</p>' +
+      ' % fuel</p>' +
       stats(q)
         .map(
           ([name, value]) =>
             '<div class="row between">' + name + '<strong>' + Math.round(value) + ' %</strong></div>'
         )
         .join('') +
-      '<p>Výbava · ' +
-      (cargo.map((k) => itemNames[k]).join(', ') || 'žiadna') +
+      '<p>Equipment · ' +
+      (cargo.map((k) => itemNames[k]).join(', ') || 'none') +
       '</p>',
     [
       ...(!me.seat && !me.carry
         ? cargo.map((key) => [
-            'Vziať · ' + itemNames[key],
+            'Take · ' + itemNames[key],
             () => {
               resume()
               send({ type: 'take', key })
             },
           ])
         : []),
-      ['Späť', resume, true],
+      ['Back', resume, true],
     ]
   )
 }
 function advance(compound = build.rubber) {
   complete(build, own, compound)
   save()
-  location.reload()
+  leave()
+  location.assign('/?room=' + encodeURIComponent(room))
 }
 function result() {
   finished = true
   pause()
   if (own.result !== 'win') {
-    modal(own.result, 'Výstup nedokončený', '<p>Prejdené ' + Math.floor(own.travel) + ' m.</p>', [
-      ['Späť do tábora', () => location.reload(), true],
+    modal(own.result, 'Expedition failed', '<p>Distance ' + Math.floor(own.travel) + ' m.</p>', [
+      ['Return to camp', () => resetRun(), true],
     ])
     return
   }
@@ -432,7 +484,7 @@ function result() {
   const fixes = stats(own)
     .filter(([, v]) => v < 99.99)
     .map(([name, v, k]) => [
-      'Opraviť · ' + name + '<strong>' + Math.floor(v) + ' %</strong>',
+      'Repair · ' + name + '<strong>' + Math.floor(v) + ' %</strong>',
       () => {
         if (typeof k === 'number') own.tires[k] = 100
         else own[k] = 100
@@ -441,16 +493,16 @@ function result() {
     ])
   const options = [...tireChoices(true), ...rewards, ...fixes]
   modal(
-    'Vrchol dosiahnutý',
-    '+260 kr. • ' + routes[route.map],
-    '<p>Vyber odmenu alebo opravu pred trasou ' + routes[(route.map + 1) % 6] + '.</p>',
-    options.length ? options : [['Ďalej', () => advance(), true]]
+    'Summit reached',
+    '+260 cr • ' + routes[route.map],
+    '<p>Choose a reward or repair before ' + routes[(route.map + 1) % 6] + '.</p>',
+    options.length ? options : [['Continue', () => advance(), true]]
   )
 }
 function hint() {
   if (me.seat) {
-    if (p.stalled) return p.gear === 0 ? ['E', 'Naštartovať'] : ['N', 'Zaraď neutrál']
-    if (p.hook) return ['B', 'Odpojiť lano']
+    if (p.stalled) return ['E', 'Restart engine']
+    if (p.hook) return ['B', 'Detach line']
     if (
       !route.caution(p.s) &&
       (p.strap || p.build.winch) &&
@@ -458,17 +510,17 @@ function hint() {
         (q) => q !== p && q.help && !q.hook && dist(p, q) < 21 && !route.caution(q.s)
       )
     )
-      return ['B', 'Pripojiť vozidlo so SOS']
-    if (abs(p.speed) < 0.5 && p.s < 8) return ['R', 'Vystúpiť · výbava']
+      return ['B', 'Tow vehicle calling for help']
+    if (abs(p.speed) < 0.5 && p.s < 8) return ['R', 'Exit · collect equipment']
     return null
   }
   const near = nearby()
   if (me.carry)
     return near
-      ? ['G', 'Uložiť · E použiť · ' + itemNames[me.carry]]
-      : ['X', 'Položiť · ' + itemNames[me.carry]]
+      ? ['G', 'Stow · E to use · ' + itemNames[me.carry]]
+      : ['X', 'Drop · ' + itemNames[me.carry]]
   const drop = closestDrop(me, drops)
-  if (drop) return ['E', 'Zdvihnúť · ' + itemNames[drop.key]]
+  if (drop) return ['E', 'Pick up · ' + itemNames[drop.key]]
   let closest = 2.45,
     found
   supplies.forEach((o, i) => {
@@ -478,8 +530,8 @@ function hint() {
       closest = d
     }
   })
-  if (found) return ['E', 'Vziať · ' + found]
-  if (near) return near.driver ? ['I', 'Obsadené · servis'] : ['R', 'Nastúpiť · I výbava']
+  if (found) return ['E', 'Take · ' + found]
+  if (near) return near.driver ? ['I', 'Occupied · service'] : ['R', 'Enter · I for cargo']
   return null
 }
 function command(key) {
@@ -491,6 +543,11 @@ function command(key) {
     return
   }
   if (!me || paused) return
+  if (key === 'KeyV' && seat) {
+    hud.begin()
+    input()
+    return
+  }
   const type = {
     KeyX: 'drop',
     KeyR: 'seat',
@@ -504,7 +561,7 @@ function command(key) {
   if (key === 'KeyN' && seat) send({ type: 'shift', gear: 0 })
   if (key === 'KeyI') statusPanel()
   if (key === 'F1') controls()
-  if (key === 'KeyC' && seat) rig.next()
+  if (key === 'KeyC' && seat && !view.leverHeld) rig.next()
   if (seat && (key.startsWith('Shift') || key.startsWith('Control')))
     send({ type: 'shift', delta: key.startsWith('Shift') ? 1 : -1 })
 }
@@ -532,16 +589,39 @@ addEventListener('keydown', (e) => {
   command(e.code)
 })
 addEventListener('keyup', (e) => {
+  if (e.code === 'KeyV' && seat && !paused) hud.end(true)
   delete keys[e.code]
   if (e.key === 'Shift') keys.run = false
   input()
 })
 addEventListener('blur', disengage)
 addEventListener('pointerdown', sound.start)
-$('view').addEventListener('pointermove', (e) => {
-  if (!me || seat || paused) return
-  footYaw += e.movementX * 0.004
-  footPitch = clamp(footPitch - e.movementY * 0.004, -1.34, 1.15)
+$('view').addEventListener('click', lock)
+let firstMotion = true
+document.addEventListener('pointerlockchange', () => {
+  firstMotion = true
+  if (!document.pointerLockElement && !paused && me && !finished) menu()
+})
+document.addEventListener('mousemove', (e) => {
+  if (paused || !me) return
+  // A new lock can report the browser recentering the pointer as the first delta.
+  if (e.isTrusted && firstMotion && document.pointerLockElement) {
+    firstMotion = false
+    if (abs(e.movementX) > innerWidth * 0.4 || abs(e.movementY) > innerHeight * 0.4) return
+  }
+  if (seat && keys.KeyV) {
+    hud.drag(e.movementX, e.movementY)
+    return
+  }
+  if (document.pointerLockElement !== $('view')) return
+  const dx = e.movementX * settings.sensitivity,
+    dy = e.movementY * settings.sensitivity * (settings.invert ? -1 : 1)
+  if (seat) {
+    rig.rotate(dx, dy)
+    return
+  }
+  footYaw += dx * 0.004
+  footPitch = clamp(footPitch - dy * 0.004, -1.34, 1.15)
 })
 const carryGroup = new T.Group()
 camera.add(carryGroup)
@@ -550,56 +630,49 @@ carryGroup.scale.setScalar(0.66)
 const held = inventory.map((_, i) => equipment(carryGroup, i))
 function warning() {
   if (!seat) return ''
-  if (!p.engine) return 'Motor zničený · H pre SOS'
-  if (!p.fuel) return 'Prázdna nádrž'
-  if (p.stalled) return 'Motor zhasol'
-  if (p.temp > 100) return 'Prehrievanie · zníž otáčky'
-  if (p.tires.includes(0)) return 'Defekt · zastav'
-  if (p.water > 0.42) return 'Hlboká voda · ohrozenie motora'
-  if (p.help) return 'SOS · H zruší pomoc'
+  if (!p.engine) return 'Engine destroyed · H for SOS'
+  if (!p.fuel) return 'Out of fuel'
+  if (p.stalled) return 'Engine stalled'
+  if (p.temp > 100) return 'Overheating · reduce RPM'
+  if (p.tires.includes(0)) return 'Flat tire · stop'
+  if (p.water > 0.42) return 'Deep water · engine at risk'
+  if (p.help) return 'SOS · H to cancel'
   const sos = [...cars.values()].find((q) => q !== p && q.help)
-  if (sos) return 'SOS · ' + Math.round(dist(p, sos)) + ' m ' + (sos.s > p.s ? 'pred tebou' : 'za tebou')
-  if (route.map === 0 && p.s > 565 && p.s < 622) return 'Tenký ľad · drž sa stredu alebo obíď sprava'
+  if (sos) return 'SOS · ' + Math.round(dist(p, sos)) + ' m ' + (sos.s > p.s ? 'ahead' : 'behind')
+  if (route.map === 0 && p.s > 565 && p.s < 622) return 'Thin ice · stay centered or detour right'
   const danger = world.field.hazards.find(
     (h) => h.s > p.s - 4 && h.s < p.s + 38 && (h.warning || h.active)
   )
   if (danger)
     return (
       {
-        slide: 'Padajúce skaly',
-        tree: 'Padajúce stromy',
-        trap: 'Prepad pôdy',
-        dune: 'Pohyblivý piesok',
-        drift: 'Snehový závej',
-        flood: 'Prívalová voda',
-      }[danger.kind] + ' · obchádzka vpravo'
+        slide: 'Falling rocks',
+        tree: 'Falling trees',
+        trap: 'Sinkhole',
+        dune: 'Shifting sand',
+        drift: 'Snowdrift',
+        flood: 'Flash flood',
+      }[danger.kind] + ' · detour right'
     )
-  if (route.caution(p.s) && p.build.winch) return 'Úsek bez kotvenia'
+  if (route.caution(p.s) && p.build.winch) return 'No anchors here'
   return ''
 }
 let uiTime = 0,
   frames = 0,
   total = 0
+const footFocus = {},
+  doorPosition = new V()
 function frame(now) {
   requestAnimationFrame(frame)
   const dt = clamp((now - lastFrame) * 0.001, 0, 0.1)
   lastFrame = now
-  if (!me || paused) return
+  if (!me || paused || !ready) return
   const focus = seat ? p : me
-  air = localWeather(time, focus.s, route.map)
-  const lead = clamp((now - arrival) * 0.001, 0, 0.065)
+  air = localWeather(time, focus.s, route.map, air)
+  const age = max(0, (now - arrival) * 0.001)
   for (const [key, q] of cars) {
     const { pose, model, line } = models.get(key)
-    const x = pose.x,
-      s = pose.s,
-      y = pose.y,
-      yaw = pose.yaw,
-      r = 1 - Math.exp(-dt * 26)
-    Object.assign(pose, q)
-    pose.x = x + (q.x + q.vx * lead - x) * r
-    pose.s = s + (q.s + q.vs * lead - s) * r
-    pose.y = y + (q.y - y) * r
-    pose.yaw = yaw + (q.yaw + q.spin * lead - yaw) * r
+    interpolate(models.get(key), age, dt, key === seat)
     const distance = dist(q, focus)
     model.g.visible = distance < 105
     if (model.g.visible) model.update(pose, dt, seat === key && rig.inside, q.brake, air, distance > 31)
@@ -622,19 +695,19 @@ function frame(now) {
       const x = user.x ?? door?.x,
         s = user.s ?? door?.s
       g.position.set(x, route.height(x, s), -s)
-      if (door) g.position.lerp(new V(door.x, door.y, -door.s), f)
+      if (door) g.position.lerp(doorPosition.set(door.x, door.y, -door.s), f)
       g.rotation.y = -user.yaw
     }
   }
   const pose = models.get(p.id).pose
-  world.update(
-    seat ? pose : { ...me, speed: 0, y: route.height(me.x, me.s) + 1.62 },
-    air,
-    dt,
-    time,
-    cars
-  )
-  if (seat) rig.update(pose, dt, time)
+  if (!seat) {
+    footFocus.x = me.x
+    footFocus.s = me.s
+    footFocus.speed = 0
+    footFocus.y = route.height(me.x, me.s) + 1.62
+  }
+  world.update(seat ? pose : footFocus, air, dt, time + min(age, 0.065), cars)
+  if (seat) rig.update(pose, dt, time + min(age, 0.065), view.leverHeld)
   else {
     footYaw += (+!!keys.ArrowRight - !!keys.ArrowLeft) * dt * 2.35
     footPitch = clamp(footPitch + (+!!keys.ArrowUp - !!keys.ArrowDown) * dt * 1.6, -1.34, 1.15)
@@ -652,25 +725,40 @@ function frame(now) {
   }
   held.forEach((o, i) => (o.visible = !seat && me.carry === inventory[i]))
   effects(pose, air, dt, p.lights && p.lamps > 15, seat ? null : camera.position)
-  sound.update(p, air, mute, camera, seat ? (rig.inside ? 'inside' : 'outside') : 'foot', route.map)
+  sound.update(
+    p,
+    air,
+    settings.mute,
+    camera,
+    seat ? (rig.inside ? 'inside' : 'outside') : 'foot',
+    route.map
+  )
   if (now > uiTime) {
     const heldLever = view.leverHeld
-    Object.assign(view, p, { leverHeld: heldLever })
+    Object.assign(view, p)
+    view.leverHeld = heldLever
     const action = hint()
     $('action').firstElementChild.textContent = action?.[0] || ''
     document.body.classList.toggle('walking', !seat)
-    hud(air, action ? { name: action[1] } : null, warning())
+    hud(air, action, warning())
     uiTime = now + 75
   }
   renderer.render(scene, camera)
-  total += dt
-  frames++
-  if (frames >= 60) {
-    if (total > 1.82 && quality > 0.68) {
-      quality = max(0.68, quality - 0.15)
+  if ($('load')) $('load').remove()
+  if (!total) total = now
+  else frames++
+  if (now - total >= 500) {
+    $('fps').hidden = !settings.fps
+    if (settings.fps) $('fps').textContent = Math.round((1000 * frames) / (now - total)) + ' FPS'
+    // Keep adaptive downscaling as a fallback within the selected preset.
+    slowFrames = (frames * 1000) / (now - total) < 44 ? slowFrames + 1 : 0
+    if (slowFrames >= 4 && resolution > 0.68) {
+      resolution = max(0.68, resolution - 0.12)
+      slowFrames = 0
       resize()
     }
-    frames = total = 0
+    frames = 0
+    total = now
   }
 }
 requestAnimationFrame(frame)

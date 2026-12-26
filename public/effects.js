@@ -1,7 +1,7 @@
 import * as T from '/three.js'
 import { V } from './world.js'
 import { clamp, sin, cos, abs, mix } from './sim.js'
-export function particles(scene) {
+export function particles(scene, quality = { particles: 1 }) {
   const count = 3900,
     geo = new T.BufferGeometry(),
     pts = new Float32Array(count * 3),
@@ -63,17 +63,26 @@ export function particles(scene) {
   scene.add(plume)
   const n = 250,
     dummy = new T.Object3D(),
-    pool = Array.from({ length: n }, () => ({ life: 0, pos: new V(), vel: new V() }))
+    pool = Array.from({ length: n }, () => ({
+      life: 0,
+      color: new T.Color(),
+      pos: new V(),
+      vel: new V(),
+    }))
   const bits = new T.InstancedMesh(new T.IcosahedronGeometry(1, 0), new T.MeshLambertMaterial(), n)
   bits.frustumCulled = false
   scene.add(bits)
+  const dustColor = [0.74, 0.44, 0.17],
+    litColor = [1, 0.92, 0.66],
+    snowColor = [0.57, 0.69, 0.79]
+  bits.setColorAt(0, pool[0].color)
   let index = 0,
     emit = 0
   return (p, air, dt, lights, eye) => {
     if (eye) flakes.position.copy(eye)
     else flakes.position.set(p.x, p.y, -p.s)
     const rain = air.rain > air.snow,
-      num = Math.floor(count * Math.max(air.snow, air.rain, air.dust || 0))
+      num = Math.floor(count * quality.particles * Math.max(air.snow, air.rain, air.dust || 0))
     flakes.visible = !rain
     rainLines.visible = rain
     rainLines.position.copy(flakes.position)
@@ -101,7 +110,7 @@ export function particles(scene) {
       }
       const lit =
         !eye && lights && d > 2 && d < 14 && abs(pts[i + 1]) < 2 && abs(x * cs + z * sn) < d * 0.46
-      colors.set(air.dust ? [0.74, 0.44, 0.17] : lit ? [1, 0.92, 0.66] : [0.57, 0.69, 0.79], i)
+      colors.set(air.dust ? dustColor : lit ? litColor : snowColor, i)
     }
     if (rain) drops.attributes.position.needsUpdate = true
     else geo.attributes.position.needsUpdate = geo.attributes.color.needsUpdate = true
@@ -134,7 +143,7 @@ export function particles(scene) {
       if (dust || smoke) q.vel.y *= 0.44
       q.life = steam || dust || smoke ? 1.1 : 0.51
       q.steam = steam || dust || smoke
-      q.color ??= new T.Color()
+
       q.color.set(splash ? 0x89b3ba : steam || snow ? 0xf0f6ff : mud ? 0x4c301e : 0x9d9385)
     }
     plume.material.color.set(p.contacts[0]?.type === 'sand' ? 0xd4ad73 : 0xd9e3ea)
@@ -167,32 +176,21 @@ export function cameraRig(camera, canvas, route) {
     pitch = 0.185,
     distance = 7.85,
     mode = 0,
-    mouse = false,
     first = true,
     resetAt = 0
-  canvas.onpointerdown = (e) => {
-    if (document.body.classList.contains('walking')) return
-    mouse = true
-    canvas.setPointerCapture(e.pointerId)
-  }
-  canvas.onlostpointercapture = () => {
-    mouse = false
+  function rotate(dx, dy) {
+    angle -= dx * 0.006
+    pitch = clamp(pitch + dy * 0.005, -0.05, 1.31)
     resetAt = performance.now() + 3200
-  }
-  canvas.onpointermove = (e) => {
-    if (mouse) {
-      angle -= e.movementX * 0.006
-      pitch = clamp(pitch + e.movementY * 0.005, -0.05, 1.31)
-    }
   }
   canvas.onwheel = (e) => (distance = clamp(distance + e.deltaY * 0.006, 3.8, 14))
   const pos = new V(),
     aim = new V(),
     mount = new T.Quaternion(),
     rotation = new T.Euler()
-  function update(p, dt, t) {
+  function update(p, dt, t, shifting) {
     const cabin = mode === 1
-    if (!mouse && !mode && performance.now() > resetAt && abs(p.speed) > 1)
+    if (!shifting && !mode && performance.now() > resetAt && abs(p.speed) > 1)
       angle = mix(angle, 0, 1 - Math.exp(-dt * 1.65))
     const yaw = p.yaw - (mode === 2 ? t * 0.15 : angle)
     const shake = (Math.random() - 0.5) * (0.075 * p.impact + 0.012 * abs(p.vy) + 0.009 * p.slip)
@@ -228,6 +226,10 @@ export function cameraRig(camera, canvas, route) {
   }
   return {
     update,
+    rotate,
+    get angles() {
+      return [angle, pitch]
+    },
     next() {
       mode = (mode + 1) % 3
       first = true
@@ -239,7 +241,7 @@ export function cameraRig(camera, canvas, route) {
     },
   }
 }
-// Motor harmonics, intake, drivetrain and road noise share an attenuated vehicle bus.
+// Engine harmonics, intake, drivetrain and road noise share an attenuated vehicle bus.
 export function audio() {
   let ctx,
     master,
@@ -257,7 +259,22 @@ export function audio() {
     impact = 0,
     last = 0,
     started = false
-  const tones = []
+  const surfaces = {
+      mud: [230, 0.25, 7],
+      snow: [1140, 0.14, 11],
+      ice: [2470, 0.046, 1],
+      gravel: [1510, 0.12, 13],
+      rock: [645, 0.13, 6],
+      water: [485, 0.32, 9],
+      sand: [620, 0.15, 4],
+      leaves: [2700, 0.11, 10],
+    },
+    defaultSound = [750, 0.067, 2]
+  const tones = [],
+    relative = new V(),
+    inverse = new T.Quaternion(),
+    multiples = [0.5, 1, 2, 3, 4],
+    levels = [0.05, 0.112, 0.063, 0.029, 0.017]
   function noise(output, type, frequency) {
     const source = ctx.createBufferSource(),
       filter = ctx.createBiquadFilter(),
@@ -331,9 +348,10 @@ export function audio() {
         onFoot = mode === 'foot',
         v = abs(p.speed),
         gas = p.gas || 0
-      const relative = new V(p.x, p.y, -p.s)
+      relative
+        .set(p.x, p.y, -p.s)
         .sub(camera.position)
-        .applyQuaternion(camera.quaternion.clone().invert())
+        .applyQuaternion(inverse.copy(camera.quaternion).invert())
       set(pan.pan, clamp(relative.x / Math.max(1, relative.length()), -0.94, 0.94))
       set(bus.gain, onFoot ? 1.18 / (1 + 0.17 * relative.length()) : cabin ? 0.78 : 0.93)
       const active = p.rpm > 120,
@@ -347,13 +365,11 @@ export function audio() {
       const rpm = p.rpm * (1 + 0.012 * sin(t * 24) + rough * 0.05 * sin(t * 11))
       set(motor.frequency, cabin ? 390 + gas * 350 : 640 + gas * 1300)
       tones.forEach(({ source, gain }, i) => {
-        set(source.frequency, Math.max(12, (rpm / 30) * [0.5, 1, 2, 3, 4][i]))
+        set(source.frequency, Math.max(12, (rpm / 30) * multiples[i]))
         set(
           gain.gain,
           active
-            ? [0.05, 0.112, 0.063, 0.029, 0.017][i] *
-                (0.54 + load + (0.32 * (1 - gas) * v) / 15) *
-                (1 + rough * 0.36 * sin(32 * t))
+            ? levels[i] * (0.54 + load + (0.32 * (1 - gas) * v) / 15) * (1 + rough * 0.36 * sin(32 * t))
             : 0
         )
       })
@@ -375,16 +391,7 @@ export function audio() {
       clutch = p.clutch
       impact = p.impact
       const kind = p.contacts[0]?.type
-      const [hz, vol, rate] = {
-        mud: [230, 0.25, 7],
-        snow: [1140, 0.14, 11],
-        ice: [2470, 0.046, 1],
-        gravel: [1510, 0.12, 13],
-        rock: [645, 0.13, 6],
-        water: [485, 0.32, 9],
-        sand: [620, 0.15, 4],
-        leaves: [2700, 0.11, 10],
-      }[kind] || [750, 0.067, 2]
+      const [hz, vol, rate] = surfaces[kind] || defaultSound
       set(surface.filter.frequency, hz + v * 17 + p.skid * 950)
       set(surface.gain.gain, (vol * clamp(v / 6) + 0.19 * p.skid + 0.07 * p.slip) * (cabin ? 0.62 : 1))
       set(airflow.filter.frequency, 300 + air.rain * 1200 + (map === 1 ? 400 : 0))

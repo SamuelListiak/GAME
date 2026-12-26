@@ -1,13 +1,13 @@
 {
   "name": "game",
   "version": "1.0.0",
-  "description": "Hrebeň – kooperatívna horská expedícia v Three.js",
+  "description": "Ridgeline – a cooperative Three.js mountain expedition",
   "main": "server.js",
   "scripts": {
-    "test": "node tests/sim.test.js && node tests/crew.test.js && node tests/geometry.test.js && node tests/drive.js",
+    "test": "node tests/unit/driving.test.js && node tests/sim.test.js && node tests/crew.test.js && node tests/geometry.test.js && node tests/drive.js",
     "start": "node server.js",
     "dev": "node server.js",
-    "test:browser": "node tests/run.js view,0,1,2,3,4,5 live",
+    "test:browser": "node tests/run.js view,0,1,2,3,4,5 live integration/rooms integration/menus",
     "test:network": "node tests/run.js network",
     "format": "prettier --write public tests server.js"
   },
