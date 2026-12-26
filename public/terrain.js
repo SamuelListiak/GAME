@@ -136,7 +136,7 @@ export function terrain(route) {
     )
       broken.add(cell(p.x, p.s))
   }
-  function sample(x, s) {
+  function sample(x, s, out = {}) {
     const z = Math.round(s * 4) / 4,
       i = Math.round(offset(x, z) * 4) + 38,
       rut = ruts.get(z * 1000 + i) || 0
@@ -173,13 +173,12 @@ export function terrain(route) {
       type = 'water'
       if (map === 0) h -= min(0.52, water * 0.6)
     }
-    return {
-      type,
-      h: h - rut + cover * 0.1 - depth * 0.07,
-      depth,
-      water,
-      current: water * (map === 4 ? 2.45 : 0.86) * (1 + 0.56 * air.rain),
-    }
+    out.type = type
+    out.h = h - rut + cover * 0.1 - depth * 0.07
+    out.depth = depth
+    out.water = water
+    out.current = water * (map === 4 ? 2.45 : 0.86) * (1 + 0.56 * air.rain)
+    return out
   }
   function stamp(q) {
     const s = Math.round(q.s * 4) / 4,

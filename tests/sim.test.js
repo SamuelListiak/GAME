@@ -18,14 +18,14 @@ test('first gear overheats and damages the engine, low range stays cool', () => 
   assert(manual.temp > 112 && manual.engine < 100)
   assert(auto.temp < 95 && auto.engine === 100)
 })
-test('manual reverse, disengaged clutch, stall on shifting directly to fifth', () => {
+test('manual reverse, disengaged clutch, no instant stall on selecting fifth', () => {
   const p = vehicle()
   shift(p, -1, defaults)
   assert(run(p, 2, { KeyW: true }).s < 0)
   assert.equal(run(vehicle(), 3, { KeyQ: true, KeyW: true }).s, 0)
   const other = vehicle()
   shift(other, 5, defaults)
-  assert(other.stalled)
+  assert(!other.stalled)
 })
 test('rollback on a hill, handbrake can hold on dry asphalt', () => {
   assert(run(vehicle(), 1, {}, 'road', 0.24).s < -0.3)

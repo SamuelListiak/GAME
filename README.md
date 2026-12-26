@@ -1,58 +1,59 @@
-# Hrebeň
+# Ridgeline
 
-Kooperatívna horská jazda v Three.js pre stolný prehliadač s WebGL 2, klávesnicou a myšou. Node.js obsluhuje stránku aj fyziku hry. Po inštalácii netreba externé modely, písma ani zvukové služby.
+Drive six mountain expeditions in a desktop WebGL 2 browser with a keyboard and mouse. The existing Three.js vehicle, procedural terrain, Web Audio and Node WebSocket simulation run from one service.
 
-## Spustenie
+## Run locally
 
-Použi Node.js 24 a npm. Pri prvej inštalácii spusti `npm ci`, potom `npm start`. Otvor [hru na tomto počítači](http://localhost:5173/). Port sa dá zmeniť cez premennú `PORT`. Priame otvorenie HTML z disku neposkytne herný server.
+Use Node.js 24 and npm. From this directory run
 
-Predvolená miestnosť spája hráčov na rovnakej mape. Na spoločnú jazdu môže skupina použiť napríklad [miestnosť hreben](http://localhost:5173/?room=hreben). Predvolene sa pripájaš len na tomto počítači. Pre jazdu v dôveryhodnej lokálnej sieti spusti server cez `HOST=0.0.0.0 npm start`. Na ďalšom zariadení nahraď localhost adresou počítača so serverom. Jedna miestnosť má najviac osem hráčov. Názov miestnosti slúži na zoskupovanie a neposkytuje heslo ani overenie identity.
+```sh
+npm ci
+npm start
+```
 
-## Prvý výstup
+Open [the game](http://127.0.0.1:5173/). For a trusted LAN use `HOST=0.0.0.0 PORT=5173 npm start` and open the host computer’s address on the other machines. Directly opening index.html skips the game server.
 
-1. Začínaš v predokolke so zaradenou jednotkou. Vystúp cez **R**. Stojan s výbavou je vpravo od cesty. Príď ku konkrétnemu predmetu, vezmi ho cez **E**, vráť sa k autu a pripevni ho cez **G**. Pre výmenu kolesa potrebuješ rezervu aj zdvihák. Zásoby na stojane sú pre každého hráča samostatné.
-2. Cez **R** nastúp. Na prvú trasu stačí sériové auto s cestnými pneumatikami. Dve krátke blatisté miesta zaberajú na osi cesty spolu 24 m. Skús **W + F**, keď kolesá prešmykujú. Pred stúpaním naber rýchlosť a na ľade začni brzdiť skôr.
-3. Dlhá jazda na jednotke nad 5 000 ot./min prehrieva motor. Nad 100 °C uvidíš paru, nad 112 °C motor stráca životnosť. Uvoľni plyn alebo preraď. Po zhasnutí zaraď **N** a stlač **E**. Pri poškodenej batérii alebo v hlbokej vode najprv odstráň príčinu.
-4. Sleduj smerové tabule. Zelené značky vedú na pevnejšiu pravú obchádzku, ktorá sa znovu napojí na hlavnú trasu. Pomáha pri zosuvoch a vysokom stave vody. Na exponovaných úsekoch nie je možné kotviť.
-5. Keď tvoje auto dorazí na vrchol, získaš 260 kreditov a voľbu jednej odmeny alebo opravy. Stav súčiastok sa prenáša do ďalšej expedície. Pád alebo zničený podvozok ukončí aktuálny výstup. Pri návrate do tábora stratíš vzdialenosť a náklad z jazdy. Získané úpravy zostávajú v miestnom profile prehliadača pod kľúčom `hreben1`.
+## Deploy online
 
-## Ovládanie
+Use a persistent Node web service that supports WebSocket upgrades. Deploy this directory, select Node 24, set the build command to `npm ci --omit=dev`, the start command to `npm start` and the environment variable `HOST=0.0.0.0`. Use the port supplied through `PORT` or 5173. Run a single instance. Serve the public URL over HTTPS with WebSocket upgrades forwarded to the same process, including the root path. The browser selects WSS automatically. For a VM, bind the game to loopback and put a TLS reverse proxy in front. For example, with a DNS name pointing at your VM, a Caddy site can use
 
-| Kláves alebo gesto | Funkcia |
-| --- | --- |
-| W, W + F, S | Plyn, čiastočný plyn, brzda. Na spiatočke pridaj cez W. |
-| A / D, medzerník | Riadenie, ručná brzda |
-| Shift / Ctrl, Q, N | Vyšší alebo nižší stupeň, spojka, neutrál |
-| Myš na páke | Potiahni páku do polohy v kulise a pusti. Poloautomat ponúka Low a High. |
-| C, ťahanie myšou, koliesko | Vonkajšia kamera, kabína alebo filmový pohľad, rozhľad a vzdialenosť |
-| L | Svetlá |
-| R | Vystúp po zastavení alebo nastúp do najbližšieho voľného auta |
-| WASD, Shift, myš alebo šípky | Chôdza, beh a rozhľad v prvej osobe |
-| E | Zdvihni predmet, použi ho pri aute alebo v neutráli naštartuj po zhasnutí |
-| G / X | Pripevni predmet na auto alebo ho polož na zem pre posádku |
-| I | Diagnostika. Pešo si pri aute môžeš vybrať uložený predmet do ruky. |
-| H / B | Vyšli alebo zruš SOS pre vlastné auto, pripoj alebo odpoj lano |
-| F1, Esc | Ovládanie, menu a dielňa vo vlastnom aute pri štarte |
+```caddyfile
+play.example.org {
+  reverse_proxy 127.0.0.1:5173
+}
+```
 
-Kanister doplní až 45 percentuálnych bodov paliva. Náradie opraví najviac poškodenú súčiastku. Núdzová súprava pomôže motoru, chladiču alebo batérii. Rezerva vymení najhoršiu pneumatiku, ak je na aute zdvihák. Rovnaký postup funguje pri cudzom aute. Na odťah potrebuje záchranca popruh alebo navijak a druhé vozidlo musí vyslať SOS do vzdialenosti 21 m. Navijak sa môže zachytiť aj o vhodnú kotvu vpredu do 23 m. Vystúpením uvoľníš sedadlo pre iného hráča. Odpojením majiteľa jeho vozidlo zmizne a prípadný vodič vystúpi.
+Replace the example domain. Verify the public URL in two browser profiles by creating a room and joining by code. A static host alone cannot run the simulation. Rooms, passwords and reconnect reservations live in memory and disappear on restart. There are no accounts or shared database. Progress is browser-local and editable. Use this build for cooperative play, not a competitive economy.
 
-## Výber trasy a výbavy
+## Multiplayer
 
-Šesť regiónov sa strieda v poradí Vlčí priesmyk, Piesočné more, Čierna jedľina, Žulový hrebeň, Zatopené údolie a Jantárový les. Každý má vlastný profil cesty, vegetáciu, počasie a prekážky. Časovanie udalostí sa medzi jazdami mení.
+Play joins the open expedition for your current region. Create Server chooses a map, name, 1–8 seats and optional password. Private rooms stay out of the public browser. Share the eight-character code shown in the HUD and the password separately. Join Server lists public rooms or accepts a code. Legacy links such as [a named crew](http://127.0.0.1:5173/?room=crew) still group players by name and current map and do not provide password protection.
 
-Cestné pneumatiky stačia na úvod a ľahké blato. All-terrain zlepšujú záber na štrku, skalách a piesku. Bahenné MT sa rýchlejšie čistia a lepšie vytláčajú blato. Zimné pneumatiky pomáhajú brzdiť a zatáčať na ľade. Zakúpené sady sa dajú v dielni bezplatne meniť. Každá si pamätá svoje opotrebovanie a defekty. Dielňa ponúka aj silnejší motor, pruženie, uzávierku diferenciálu, prevodovku, navijak a terénne vozidlo 4×4.
+The server checks vehicle ownership and occupancy, proximity, inventory, gears, damage bounds and towing. It simulates at 90 Hz and sends about 20 snapshots per second. Clients interpolate other vehicles and briefly predict local motion. The world continues while another driver is active. Leaving transfers host status to the next connected player. After an interrupted socket the client automatically retries, with the original seat reserved for 15 seconds after the server detects disconnection. Explicit departures release the car and any guest driver.
 
-Server priebežne vyhodnocuje celú posádku. Na extrémne blato musí mať každý vhodné MT, funkčný pohon a buď 4×4, alebo uzávierku s úpravou motora či prevodovky. Hlboký sneh vyžaduje zimnú výbavu celej skupiny. Hĺbku brodov ovplyvňujú aj možnosti odťahu a zrážky. Pri rizikových miestach ostáva dostupná obchádzka.
+## Driving and recovery
 
-## Testy
+- Click the trail for mouse capture. Esc pauses and releases the pointer. Click Resume to capture again. C cycles exterior, cockpit and cinematic views. Scroll to zoom. L toggles lights.
+- W accelerates, W with F feathers the throttle, S brakes, A and D steer, Space holds the handbrake. Use W in reverse. Shift and Ctrl shift up and down, Q disengages the clutch and N selects neutral. Hold V, move the mouse to a gear and release, or drag the gate directly when unlocked. E restarts a stalled engine when battery, fuel and water depth permit.
+- Stop and press R to get out. Walk with WASD, hold Shift to run and use the mouse or arrows to look. E picks up an item or uses it near a car. G stows it, X drops it and I opens diagnostics and cargo. R enters the nearest free car. You can drive a teammate’s car and service it.
+- Carry supplies from the stand to the right of camp. A fuel can adds up to 45 percentage points. Tools restore the most damaged part. An emergency kit repairs the battery, radiator or engine. Mount the jack before using a spare.
+- H sends or cancels an SOS for your own car. B attaches or releases a strap or winch within 21 m of an SOS. A winch can also anchor ahead within 23 m outside exposed sections. Follow green detour signs around hazards.
+- Sustained high revs heat the engine. Ease off or shift up before damage starts above 112 °C. Cross thin ice slowly near the center. Weather, surface, tire wear and the whole crew’s equipment affect route conditions. All-terrain tires help on rock and gravel, mud tires clear deep mud, and studded tires aid winter braking.
+- Reach the summit for 260 credits and a reward or repair. Damage and tire wear carry into the next region. Losing the car or restarting ends that attempt. Upgrades and progress stay in the original browser save under `hreben1`. Preferences use `ridgeSettings`.
 
-- `npm test` overí mechaniku, kontakty, poškodenie, vodu, spoluprácu a geometriu kolies. Následne odjazdí šesť trás so štyrmi časovaniami udalostí. Každý pokus začína s čerstvým sériovým vozidlom. Na posledných troch trasách vodič sleduje pravú vetvu. Ďalšia séria preverí súvislý postup cez šesť regiónov s postupným vylepšovaním auta, pôvodnými pneumatikami a preneseným poškodením. Samostatný test sleduje použitie zásobníkov častíc počas 900 snímok sneženia a dažďa.
-- `npm run test:network` spustí dočasný server na porte 5198 a najprv štyroch WebSocket klientov. Skontroluje oddelenie miestností, zmiešanú výbavu, SOS, lano, obsadenie vozidla, jazdu v požičanom aute a odpojenie. Následne osem klientov v jednej miestnosti overí potlačenie vozidla a ďalší hráč načíta už vyjazdené koľaje.
-- `npm run test:browser` používa Playwright a pribalené Chromium pre Linux. Prvá časť vykresľuje po jednej snímke z každého regiónu, kontroluje ovládanie a pešie prenášanie kanistra. Druhá časť overuje priebežné vykresľovanie, radenie myšou a rozjazd. Snímky nájdeš v dočasnom priečinku vypísanom testom.
-- `npm run format` zjednotí štýl zdrojových súborov.
+## Verification
 
-## Technické hranice
+- `npm test` exercises physics, co-op, tire clearance, 900 storm frames, 24 stock trail runs and a six-region tour with cumulative damage.
+- `npm run test:network` exercises the server with WebSocket clients.
+- `npm run test:browser` runs Playwright with the bundled Linux Chromium and temporary local servers. It requires permission to bind a loopback port.
+- `node tests/performance/profile.js terrain` measures CPU terrain updates. `node tests/run.js performance/profile performance/profile,Low` records short software-rendered samples. These measurements do not certify GPU performance.
 
-Server počíta pohyb, kolízie, vybavenie a odťah v kroku 1/90 s a približne dvadsaťkrát za sekundu posiela stav miestnosti. Klient vyhladzuje polohy a krátko predpovedá pohyb. Zdieľaný svet beží ďalej, ak aspoň jeden člen skupiny nemá pauzu. Výpadok spojenia znamená návrat do tábora.
+## Garage and settings
 
-Fyzika pracuje so štyrmi kontaktmi kolies, výškovým poľom a zjednodušenými kolíznymi telesami. Prúdenie vody, zosuvy, prevrátenie a poškodenie karosérie sú aproximácie. Zvuky vznikajú syntézou cez Web Audio. Grafika používa procedurálne materiály, tiene, inštancovanie, úrovne detailu a obmedzené zásobníky častíc. Skutočná snímková frekvencia závisí od GPU, rozlíšenia a počtu áut v blízkosti.
+Open Garage at the title screen and drag the vehicle to inspect it. Save setup applies the selected paint, finish, wheels, bumper, roof rack, lighting and accessory. These changes are cosmetic. A carrier appears while transporting cargo even with the rack switched off. Other drivers see your saved setup when you join.
+
+Tires, suspension, engine tuning, the differential lock, Low / High transmission, winch and 4×4 use the same gameplay rules as the camp workshop. Previewing a tire is free. Saving an unowned set deducts the price once. Cancel discards pending purchases. Each owned tire set retains its wear.
+
+Settings includes mouse sensitivity, invert Y, mute, FPS display, graphics and auto-clutch. Medium and assisted starts are the defaults. With assistance off, sustained low RPM under load with the clutch engaged can stall a manual car. Submersion can still stop the engine. Graphics presets adjust resolution, shadows, vegetation distance, ground detail and weather density. Resolution may drop after sustained slow rendering.
+
+The browser suite uses one captured frame per region and a continuous live control check. Its two-client room check renders on changes in player count and runs the network and game loop throughout. To run continuous rendering in two Chromium processes use `node tests/run.js integration/rooms,continuous`. Screenshots from the menu and garage checks go to `production/qa/evidence/`.

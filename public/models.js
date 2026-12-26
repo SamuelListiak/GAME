@@ -1,3 +1,4 @@
+import { styleFor } from './tuning.js'
 import * as T from '/three.js'
 import { box, mesh, mat, tube, label, V, pi } from './world.js'
 import { wheels, random, clamp } from './sim.js'
@@ -15,16 +16,37 @@ function group(parent, x = 0, y = 0, z = 0) {
   parent.add(g)
   return g
 }
+// Batch only rigid panels in a common local space. Moving or damageable pieces stay separate.
+function batchBoxes(parent, exclude = []) {
+  const groups = new Map()
+  for (const o of parent.children) {
+    if (o.geometry?.type !== 'BoxGeometry' || o.isInstancedMesh || exclude.includes(o)) continue
+    if (!groups.has(o.material)) groups.set(o.material, [])
+    groups.get(o.material).push(o)
+  }
+  for (const [material, objects] of groups) {
+    if (objects.length < 3) continue
+    const batch = new T.InstancedMesh(objects[0].geometry, material, objects.length)
+    objects.forEach((o, i) => {
+      o.updateMatrix()
+      batch.setMatrixAt(i, o.matrix)
+      o.removeFromParent()
+    })
+    batch.castShadow = batch.receiveShadow = true
+    batch.userData.sharedBox = true
+    parent.add(batch)
+  }
+}
 function cylinder(g, m, x, y, z, r, h, n = 24) {
   const o = mesh(g, new T.CylinderGeometry(r, r, h, n), m, x, y, z)
   o.rotation.z = pi / 2
   return o
 }
-function tire(g, material, detail, compound = 0) {
+function tire(g, material, detail, compound = 0, rim = alloy) {
   cylinder(g, material, 0, 0, 0, 0.352, 0.246, 32)
   for (const sign of [-1, 1]) {
     cylinder(g, steel, 0.124 * sign, 0, 0, 0.235, 0.013)
-    cylinder(g, alloy, 0.137 * sign, 0, 0, 0.201, 0.019)
+    cylinder(g, rim, 0.137 * sign, 0, 0, 0.201, 0.019)
     cylinder(g, black, 0.15 * sign, 0, 0, 0.133, 0.02)
     cylinder(g, steel, 0.161 * sign, 0, 0, 0.074, 0.025)
   }
@@ -152,7 +174,7 @@ function cockpit(g) {
   }
   box(dash, shadow, 0, 0.49, -0.827, 0.365, 0.226, 0.103)
   label(dash, 'FM   87.6     •     SK', 0, 0.528, -0.772, 0.286, 0.052, '#201e12', '#ffce6c')
-  label(dash, 'H R E B E Ň', 0.419, 0.665, -0.847, 0.232, 0.035, '#25292d', '#bdc3c5')
+  label(dash, 'RIDGELINE', 0.419, 0.665, -0.847, 0.232, 0.035, '#25292d', '#bdc3c5')
   const steering = mesh(dash, new T.TorusGeometry(0.181, 0.018, 10, 40), shadow, -0.37, 0.742, -0.758)
   steering.rotation.x = -0.36
   box(steering, rim, 0, 0, 0, 0.361, 0.042, 0.024)
@@ -207,14 +229,17 @@ function cockpit(g) {
     needles[1].rotation.z = 2.3 - 4.6 * clamp(p.rpm / 8000)
   }
 }
-export function car(scene, suv = false, remote = false, compound = 0) {
+/** Build one shared vehicle design for display, driving and remote players. */
+export function car(scene, suv = false, remote = false, compound = 0, appearance) {
+  const style = styleFor(appearance, suv)
+  const rim = mat([0x919394, 0x272d34, 0xd18c45][style.wheels], 0.37, 0.45)
   const g = group(scene),
     body = group(g),
     paint = new T.MeshPhysicalMaterial({
-      color: remote ? 0x588895 : suv ? 0x788774 : 0xf7a523,
-      metalness: 0.39,
+      color: style.paint,
+      metalness: [0.39, 0.09, 0.58][style.finish],
       roughness: 0.27,
-      clearcoat: 0.65,
+      clearcoat: [0.65, 0, 0.39][style.finish],
       clearcoatRoughness: 0.22,
     })
   const glass = mat(0x223342, 0.19, 0.28),
@@ -253,7 +278,34 @@ export function car(scene, suv = false, remote = false, compound = 0) {
   const fenders = mat(0x191d20),
     belly = mat(0x25292e, 0.59, 0.32)
   const head = lamp(0xfff1bf)
-  const bumpers = []
+  const bumpers = [],
+    rack = group(body)
+  rack.visible = !!style.rack
+  if (style.rack === 2) {
+    for (const side of [-1, 1]) {
+      box(rack, steel, side * 0.78, top + 0.42, 0.35, 0.046, 0.055, 1.72)
+      for (const z of [-0.46, 0.35, 1.16])
+        box(rack, steel, side * 0.78, top + 0.35, z, 0.046, 0.17, 0.046)
+    }
+  }
+  if (style.bumper === 1) {
+    for (const side of [-1, 1]) box(body, steel, side * 0.36, 0.42, -2.066, 0.082, 0.62, 0.094)
+    for (const h of [0.36, 0.68]) box(body, steel, 0, h, -2.08, 1.81, 0.074, 0.08)
+  }
+  const auxiliary = lamp(0xffcd6a)
+  if (style.lamps) {
+    box(body, black, 0, top + 0.14, -0.61, 1.37, 0.16, 0.126)
+    for (let i = -4; i <= 4; i++) box(body, auxiliary, i * 0.145, top + 0.15, -0.68, 0.119, 0.094, 0.032)
+  }
+  if (style.extra === 1) {
+    tube(body, black, new V(-0.96, 0.44, -1.34), new V(-0.96, top + 0.23, -0.88), 0.076)
+    box(body, black, -0.96, top + 0.23, -0.9, 0.18, 0.155, 0.25)
+  } else if (style.extra === 2) {
+    for (const side of [-1, 1]) {
+      tube(body, steel, new V(side * 0.83, 0.67, 1.64), new V(side * 0.84, top + 0.73, 1.73), 0.016)
+      box(body, amber, side * 0.84, top + 0.6, 1.92, 0.018, 0.23, 0.4)
+    }
+  }
   for (const sign of [-1, 1]) {
     mesh(bottom, shell, paint, sign > 0 ? 0.936 : -0.521, 0, 0).rotation.y = -pi / 2
     box(bottom, belly, 0.4 * sign, -0.04, 0, 0.1, 0.132, 3.38)
@@ -297,7 +349,7 @@ export function car(scene, suv = false, remote = false, compound = 0) {
     box(body, black, sign * 0.948, 0.569, 0.12, 0.034, 0.048, 0.215)
     box(body, black, sign * 1.01, 0.807, -0.96, 0.28, 0.134, 0.172)
     box(body, alloy, sign * 1.04, 0.81, -0.867, 0.192, 0.094, 0.012)
-    bumpers.push(box(body, black, 0, 0.17, sign * 1.902, 1.95, 0.22, 0.248))
+    bumpers.push(box(body, style.bumper === 2 ? paint : black, 0, 0.17, sign * 1.902, 1.95, 0.22, 0.248))
     box(body, steel, 0, 0.2, sign * 2.03, 1.55, 0.058, 0.018)
     box(body, black, sign * 0.634, 0.531, 1.892, 0.501, 0.239, 0.045)
     box(body, tail, sign * 0.58, 0.549, 1.922, 0.32, 0.151, 0.02)
@@ -311,13 +363,13 @@ export function car(scene, suv = false, remote = false, compound = 0) {
       box(body, red, sign * (0.442 + j * 0.057), 0.55, 1.938, 0.009, 0.139, 0.009)
     }
     for (const z of [-0.34, 0.99]) {
-      box(body, black, sign * 0.65, top + 0.138, z, 0.08, 0.19, 0.115)
-      box(body, steel, 0, top + 0.21, z, 1.72, 0.062, 0.07)
+      box(rack, black, sign * 0.65, top + 0.138, z, 0.08, 0.19, 0.115)
+      box(rack, steel, 0, top + 0.21, z, 1.72, 0.062, 0.07)
     }
-    box(body, black, sign * 0.764, top + 0.29, 0.35, 0.048, 0.068, 1.72)
-    box(body, black, 0, top + 0.29, 0.35 + sign * 0.84, 1.57, 0.068, 0.054)
+    box(rack, black, sign * 0.764, top + 0.29, 0.35, 0.048, 0.068, 1.72)
+    box(rack, black, 0, top + 0.29, 0.35 + sign * 0.84, 1.57, 0.068, 0.054)
   }
-  for (let j = -3; j <= 3; j++) box(body, steel, j * 0.22, top + 0.199, 0.35, 0.034, 0.038, 1.72)
+  for (let j = -3; j <= 3; j++) box(rack, steel, j * 0.22, top + 0.199, 0.35, 0.034, 0.038, 1.72)
   box(body, black, 0, 0.514, 1.892, 0.786, 0.222, 0.036)
   label(body, 'SK   •   047', 0, 0.52, 1.916, 0.52, 0.14, '#efece0', '#14191e')
   box(body, black, 0, 0.51, -1.97, 0.776, 0.229, 0.05)
@@ -336,6 +388,7 @@ export function car(scene, suv = false, remote = false, compound = 0) {
       0.009,
       0.012
     )
+  const cargoKeys = ['spare', 'can', 'kit', 'strap', 'jack', 'aid']
   const items = [0, 1, 2, 3, 4, 5].map((i) => equipment(body, i))
   items[0].position.set(-0.31, top + 0.364, 0.45)
   items[1].position.set(0.451, top + 0.466, 0.948)
@@ -346,7 +399,7 @@ export function car(scene, suv = false, remote = false, compound = 0) {
   const tires = wheels.map(([x, z]) => {
     const mount = group(g, x, 0, -z),
       wheel = group(mount)
-    tire(wheel, tireMat, !remote, compound)
+    tire(wheel, tireMat, true, compound, rim)
     return { mount, wheel }
   })
   const dashboard = group(g)
@@ -443,10 +496,11 @@ export function car(scene, suv = false, remote = false, compound = 0) {
     })
 
     const wet = air.rain + p.water * 0.4
-    paint.roughness = 0.32 - 0.14 * wet + 0.25 * p.mud
+    paint.roughness = clamp([0.32, 0.88, 0.21][style.finish] - 0.14 * wet + 0.25 * p.mud, 0.08, 1)
     glass.roughness = 0.19 - 0.06 * wet + 0.13 * p.snow
     belly.color.set(0x25292e).lerp(dirt.color, p.mud)
     fenders.color.set(0x191d20).lerp(dirt.color, p.mud * 0.93)
+    auxiliary.color.set(p.lights && p.lamps > 15 ? (style.lamps === 2 ? 0xffa41b : 0xecffff) : 0x434748)
     head.color.set(p.lights && p.lamps > 15 ? 0xfff1bf : 0x60615b)
     for (const light of lights) light.intensity = p.lights && p.lamps > 15 ? (49 * p.lamps) / 100 : 0
     hoodSnow.visible = p.snow > 0.13
@@ -487,17 +541,39 @@ export function car(scene, suv = false, remote = false, compound = 0) {
           (p.speed * (braking && i >= 2 ? 1 - p.skid : 1) + Math.sign(p.gear) * p.wheelSlip[i] * 11)) /
         0.36
     })
-    items.forEach((o, i) => (o.visible = [p.spare, p.can, p.kit, p.strap, p.jack, p.aid][i]))
+    let cargo = false
+    for (let i = 0; i < items.length; i++) {
+      items[i].visible = !!p[cargoKeys[i]]
+      if (items[i].visible) cargo = true
+    }
+    rack.visible = !!style.rack || cargo
     flecks.count = Math.floor(420 * p.mud)
     tireMat.color.set(0x121417).lerp(dirt.color, p.mud)
     powder.visible = p.snow > 0.05
     powder.scale.x = p.snow * 1.5
     paint.color
-      .set(remote ? 0x588895 : suv ? 0x788774 : 0xf7a523)
+      .set(style.paint)
       .lerp(dirt.color, p.mud * 0.35)
       .lerp(white.color, p.snow * 0.37)
   }
-  return { g, body, transferLights, update, lights, items, tires, bottom }
+  batchBoxes(body, [...bumpers, powder, hoodSnow])
+  batchBoxes(bottom)
+  batchBoxes(rack)
+  function dispose() {
+    g.removeFromParent()
+    const shared = [black, rubber, alloy, steel, white, red, amber]
+    g.traverse((o) => {
+      if (o.isInstancedMesh) o.dispose()
+      if (!o.isMesh) return
+      if (o.geometry.type !== 'BoxGeometry' || (o.isInstancedMesh && !o.userData.sharedBox))
+        o.geometry.dispose()
+      if (!shared.includes(o.material)) {
+        o.material.map?.dispose()
+        o.material.dispose()
+      }
+    })
+  }
+  return { g, body, transferLights, update, lights, items, tires, bottom, style, rack, paint, dispose }
 }
 
 export function camp(scene, route, world) {
@@ -532,7 +608,7 @@ export function camp(scene, route, world) {
   }
   for (let i = 0; i < 8; i++) box(cabin, wood, 0, 3.19 + i * 0.18, 0, 6.15 - i * 0.81, 0.187, 5.14)
   box(cabin, roof, 0, 1.153, 2.661, 1.32, 2.37, 0.131)
-  label(cabin, 'ZÁKLADNÝ TÁBOR', 0, 2.75, 2.77, 3.59, 0.48)
+  label(cabin, 'BASE CAMP', 0, 2.75, 2.77, 3.59, 0.48)
   for (const sign of [-1, 1]) {
     box(cabin, wood, sign * 0.714, 1.14, 2.788, 0.1, 2.31, 0.1)
     box(cabin, black, sign * 1.98, 0.91, 2.829, 1.69, 0.097, 0.34)
@@ -562,7 +638,7 @@ export function camp(scene, route, world) {
   }
   world.obstacles.push({ x: 5.65, s: 5.65, r: 1.37 })
   for (const x of [-1.86, 1.86]) box(station, wood, x, 1.32, -0.46, 0.128, 2.62, 0.128)
-  label(station, '+   VÝBAVA', 0, 1.98, -0.348, 3.81, 0.68, '#edaa2d', '#1b2225')
+  label(station, '+   SUPPLIES', 0, 1.98, -0.348, 3.81, 0.68, '#edaa2d', '#1b2225')
   box(station, roof, 0, 1.98, -0.449, 3.87, 0.723, 0.177)
   for (const s of [17, 445, route.end - 140, route.end]) {
     const x = route.center(s) + (s === 17 ? -1 : 1) * (route.width(s) - 0.22),
@@ -571,7 +647,7 @@ export function camp(scene, route, world) {
     box(scene, black, x, y + 2.19, -s, 2.55, 0.65, 0.14)
     label(
       scene,
-      s === 17 ? 'VRCHOL  ↑' : s === route.end ? 'CIEĽ' : '!  BEZ KOTVY',
+      s === 17 ? 'SUMMIT  ↑' : s === route.end ? 'FINISH' : '!  NO ANCHORS',
       x,
       y + 2.19,
       -s + 0.081,
@@ -619,6 +695,8 @@ export function camp(scene, route, world) {
     y = route.altitude(end)
   for (const side of [-1, 1]) box(scene, steel, x + side * 3.7, y + 2.37, -end, 0.18, 5, 0.18)
   box(scene, black, x, y + 4.42, -end, 7.66, 1.08, 0.24)
-  label(scene, '▲    VRCHOL    ▲', x, y + 4.42, -end + 0.126, 7.62, 1, '#ffb62e', '#141b1d')
+  label(scene, '▲    SUMMIT    ▲', x, y + 4.42, -end + 0.126, 7.62, 1, '#ffb62e', '#141b1d')
+  batchBoxes(cabin)
+  batchBoxes(station)
   return supplies
 }

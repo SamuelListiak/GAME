@@ -1,13 +1,25 @@
-import { parts } from './session.js'
+import { parts, normalize } from './session.js'
 import { defaults } from './sim.js'
 
 export function profile(saved = {}) {
-  const build = { ...defaults, ...saved }
+  const build = { ...defaults, ...saved, ...normalize(saved) }
+  build.credits = Number.isSafeInteger(saved.credits) && saved.credits >= 0 ? saved.credits : 0
+  if (!Array.isArray(build.sets)) build.sets = null
+  else
+    build.sets = [
+      ...new Set([
+        0,
+        build.rubber,
+        ...build.sets.filter((i) => Number.isInteger(i) && i >= 0 && i <= 3),
+      ]),
+    ]
   if (!build.sets) {
     build.rubber = build.rubber ? 1 : 0
     build.sets = [...new Set([0, build.rubber])]
   }
-  build.wear ??= {}
+  if (!build.wear || typeof build.wear !== 'object') build.wear = {}
+  if (!build.damage || typeof build.damage !== 'object') build.damage = {}
+  if (!Array.isArray(build.damage.tires)) delete build.damage.tires
   return build
 }
 

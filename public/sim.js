@@ -1,3 +1,4 @@
+import { driving as tune } from './tuning.js'
 export const { sin, cos, abs, min, max, hypot, exp } = Math
 export const clamp = (n, l = 0, h = 1) => max(l, min(n, h))
 export const mix = (a, b, t) => a + (b - a) * t
@@ -9,14 +10,14 @@ export function random(seed) {
   return () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296
 }
 export const routes = [
-  'Vlčí priesmyk',
-  'Piesočné more',
-  'Čierna jedľina',
-  'Žulový hrebeň',
-  'Zatopené údolie',
-  'Jantárový les',
+  'Wolf Pass',
+  'Dune Sea',
+  'Black Fir Forest',
+  'Granite Ridge',
+  'Flooded Valley',
+  'Amber Woods',
 ]
-export const tireNames = ['Cestné', 'All-terrain', 'Bahenné MT', 'Zimné s hrotmi']
+export const tireNames = ['Road', 'All-terrain', 'Mud terrain', 'Studded winter']
 export const tireTypes = [
   { mud: 0.86, snow: 0.85, ice: 0.78, frozen: 0.79, clean: 0.004 },
   {
@@ -156,78 +157,81 @@ export function mountain(level = 0, crew = [{}]) {
   }
 }
 export const surfaces = {
-  water: ['Brod', 0.68, 0.041],
-  leaves: ['Lístie', 0.64, 0.044],
-  road: ['Asfalt', 1, 0.016],
-  gravel: ['Šotolina', 0.84, 0.038],
-  mud: ['Blato', 0.84, 0.023],
-  sand: ['Piesok', 0.69, 0.068],
-  rock: ['Skala', 0.91, 0.042],
-  grass: ['Tráva', 0.61, 0.056],
-  snow: ['Sneh', 0.78, 0.04],
-  ice: ['Ľad', 0.4, 0.012],
-  frozen: ['Námraza', 0.46, 0.025],
+  water: ['Ford', 0.68, 0.041],
+  leaves: ['Leaves', 0.64, 0.044],
+  road: ['Asphalt', 1, 0.016],
+  gravel: ['Gravel', 0.84, 0.038],
+  mud: ['Mud', 0.84, 0.023],
+  sand: ['Sand', 0.69, 0.068],
+  rock: ['Rock', 0.91, 0.042],
+  grass: ['Grass', 0.61, 0.056],
+  snow: ['Snow', 0.78, 0.04],
+  ice: ['Ice', 0.4, 0.012],
+  frozen: ['Frost', 0.46, 0.025],
 }
-export function weather(t, s, map = 0) {
-  const phases = [
-    [0, 0, 0.24, 0.14],
-    [0.92, 0, 0.46, 0.54],
-    [0.1, 0, 0.92, 0.3],
-    [0, 0.57, 0.45, 0.52],
-    [0, 1, 1, 1],
-    [0, 0.12, 0.17, 0.22],
-  ]
+const mapTemperatures = [0, 0, 14, 7, 18, 9]
+const phases = [
+  [0, 0, 0.24, 0.14],
+  [0.92, 0, 0.46, 0.54],
+  [0.1, 0, 0.92, 0.3],
+  [0, 0.57, 0.45, 0.52],
+  [0, 1, 1, 1],
+  [0, 0.12, 0.17, 0.22],
+]
+export function weather(t, s, map = 0, out = {}) {
   const i = Math.floor(t / 65) % 6,
     f = smooth(0.56, 1, (t / 65) % 1)
-  let [rain, snow, fog, wind] = phases[i].map((v, k) => mix(v, phases[(i + 1) % 6][k], f))
+  const a = phases[i],
+    b = phases[(i + 1) % 6]
+  let rain = mix(a[0], b[0], f),
+    snow = mix(a[1], b[1], f)
+  const fog = mix(a[2], b[2], f),
+    wind = mix(a[3], b[3], f)
+  out.dust = 0
   if (map === 1) {
     const dust = smooth(0.55, 1, fog)
-    return {
-      temp: 35 + 8 * sin(t * 0.022),
-      snow: 0,
-      rain: 0,
-      dust,
-      wind: 0.34 + wind * 0.93,
-      fog: 0.12 + dust * 0.85,
-      name: dust > 0.4 ? 'Piesočná búrka' : 'Horúčava',
-    }
+    out.temp = 35 + 8 * sin(t * 0.022)
+    out.snow = out.rain = 0
+    out.dust = dust
+    out.wind = 0.34 + wind * 0.93
+    out.fog = 0.12 + dust * 0.85
+    out.name = dust > 0.4 ? 'Sandstorm' : 'Heatwave'
+    return out
   }
   if (map > 1) {
     rain = clamp(rain + snow * 0.9 + (map === 4 ? 0.36 : map === 2 ? 0.2 : 0.04))
-    return {
-      temp: [0, 0, 14, 7, 18, 9][map] - rain * 4,
-      snow: 0,
-      rain,
-      fog,
-      wind,
-      name: rain > 0.6 ? 'Lejak' : fog > 0.65 ? 'Hmla' : rain > 0.22 ? 'Dážď' : 'Oblačno',
-    }
+    out.temp = mapTemperatures[map] - rain * 4
+    out.snow = 0
+    out.rain = rain
+    out.fog = fog
+    out.wind = wind
+    out.name = rain > 0.6 ? 'Downpour' : fog > 0.65 ? 'Fog' : rain > 0.22 ? 'Rain' : 'Cloudy'
+    return out
   }
   const cold = smooth(320, 600, s)
   snow += rain * cold
   rain *= 1 - cold
   const temp = 2 - 10 * cold - 6 * snow - 2 * fog
-  return {
-    rain,
-    snow: max(snow, cold * 0.22),
-    fog,
-    wind: wind * (0.78 + 0.22 * sin(t * 1.3)),
-    temp,
-    name:
-      snow > 0.76
-        ? 'Fujavica'
-        : snow > 0.24 || cold > 0.7
-          ? 'Sneženie'
-          : rain > 0.3
-            ? 'Dážď'
-            : fog > 0.65
-              ? 'Hmla'
-              : 'Polojasno',
-  }
+  out.rain = rain
+  out.snow = max(snow, cold * 0.22)
+  out.fog = fog
+  out.wind = wind * (0.78 + 0.22 * sin(t * 1.3))
+  out.temp = temp
+  out.name =
+    snow > 0.76
+      ? 'Blizzard'
+      : snow > 0.24 || cold > 0.7
+        ? 'Snowfall'
+        : rain > 0.3
+          ? 'Rain'
+          : fog > 0.65
+            ? 'Fog'
+            : 'Partly cloudy'
+  return out
 }
 // Weather changes with altitude on the winter pass. Other regions share one storm front.
-export const localWeather = (time, s, map) =>
-  weather(time + (map === 0 ? max(0, s - 20) * 0.163 : 0), s, map)
+export const localWeather = (time, s, map, out) =>
+  weather(time + (map === 0 ? max(0, s - 20) * 0.163 : 0), s, map, out)
 export const wheels = [
   [-0.893, 1.18],
   [0.893, 1.18],
@@ -250,6 +254,9 @@ export function vehicle() {
     gear: 1,
     rpm: 900,
     clutch: 0,
+    lug: 0,
+    hold: 0,
+    acc: 0,
     shift: 0,
     temp: 68,
     engine: 100,
@@ -290,8 +297,9 @@ export function vehicle() {
 }
 export const gears = ['R', 'N', '1', '2', '3', '4', '5']
 export function shift(p, g, build) {
-  if (g === p.gear || g < -1 || g > (build.auto ? 2 : 5)) return
-  if (g * p.speed < -1.6 || (g >= 3 && abs(p.speed) < 1.9 && p.clutch < 0.6)) p.stalled = true
+  if (!Number.isInteger(g) || g === p.gear || g < -1 || g > (build.auto ? 2 : 5)) return
+  if (Math.sign(g) * p.speed < -1.6) return
+  p.lug = 0
   p.gear = g
   p.shift = 0.32 + (100 - p.gearbox) * 0.009
   p.clutch = 1
@@ -405,9 +413,14 @@ export function collision(p, o, b) {
     depth = o.r - len
   if (depth <= 0) return
   if (!len) {
-    dx = x > 0 ? -1 : 1
+    if (halfWidth - abs(x) < halfLength - abs(z)) {
+      dx = x > 0 ? -1 : 1
+      depth += halfWidth - abs(x)
+    } else {
+      dz = z > 0 ? -1 : 1
+      depth += halfLength - abs(z)
+    }
     len = 1
-    depth += halfWidth - abs(x)
   }
   const n = [(dx * a[0] + dz * d[0]) / len, (dx * a[1] + dz * d[1]) / len]
   impulse(p, b, n, depth, [o.x + n[0] * o.r, o.s + n[1] * o.r])
@@ -423,6 +436,9 @@ export const defaults = {
   credits: 0,
   level: 0,
 }
+const manualRatios = [3.6, 0, 3.9, 2.38, 1.58, 1.11, 0.85],
+  autoRatios = [4.2, 0, 5.6]
+const wheelForces = new Float64Array(4)
 export function step(p, k, dt, world, build, air, ground, pull = { x: 0, s: 0 }) {
   const sn = sin(p.yaw),
     cs = cos(p.yaw),
@@ -437,10 +453,14 @@ export function step(p, k, dt, world, build, air, ground, pull = { x: 0, s: 0 })
     (((+!!k.KeyD - !!k.KeyA) * 0.61) / (1 + abs(v) * 0.072)) * (0.58 + p.steering * 0.0042) +
     0.052 * (1 - p.steering / 100)
   p.steer = mix(p.steer, target, 1 - exp(-6 * dt))
-  const contacts = (p.contacts = wheels.map(([x, s], i) => {
+  const contacts = p.contacts
+  for (let i = 0; i < 4; i++) {
+    const x = wheels[i][0],
+      s = wheels[i][1],
+      q = (contacts[i] ??= {})
     const a = p.x + x * cs + s * sn,
       b = p.s + s * cs - x * sn
-    const { h, type, depth, water = 0, current = 0 } = ground(a, b)
+    const { h, type, depth, water = 0, current = 0 } = ground(a, b, q)
     const flat = p.tires[i] <= 0
     const load = clamp(
       1 +
@@ -456,10 +476,18 @@ export function step(p, k, dt, world, build, air, ground, pull = { x: 0, s: 0 })
       (0.67 + 0.33 * min(1, p.tires[i] / 42)) *
       (flat ? 0.26 : 1) *
       (1 - p.mud * 0.09) *
-      (1 - air.rain * (type === 'rock' ? 0.38 : 0.16)) *
+      (1 - air.rain * (type === 'rock' ? 0.38 : type === 'ice' ? tune.wetIce : 0.16)) *
       (1 - 0.18 * depth)
-    return { x: a, s: b, h: h - (flat ? 0.18 : 0), grip, load, type, depth, water, current }
-  }))
+    q.x = a
+    q.s = b
+    q.h = h - (flat ? 0.18 : 0)
+    q.grip = grip
+    q.load = load
+    q.type = type
+    q.depth = depth
+    q.water = water
+    q.current = current
+  }
   p.water = contacts.reduce((sum, q) => sum + q.water, 0) / 4
   const flow = contacts.reduce((sum, q) => sum + q.current, 0) / 4
   if (p.water > (build.suv ? 0.79 : 0.55)) {
@@ -467,7 +495,10 @@ export function step(p, k, dt, world, build, air, ground, pull = { x: 0, s: 0 })
     p.battery = max(0, p.battery - dt * 7)
     if (p.water > (build.suv ? 0.96 : 0.74)) p.stalled = true
   }
-  const [a, b, c, d] = contacts.map((q) => q.h),
+  const a = contacts[0].h,
+    b = contacts[1].h,
+    c = contacts[2].h,
+    d = contacts[3].h,
     floor = (a + b + c + d) / 4 + 0.36 + (build.suv ? 0.08 : 0)
   // Cross-axle articulation unloads opposite wheels as the suspension runs out of travel.
   const twist = (a + d - b - c) / 4
@@ -481,8 +512,11 @@ export function step(p, k, dt, world, build, air, ground, pull = { x: 0, s: 0 })
   if (p.ground) {
     if (p.vy < -3.2) hit(p, -p.vy, 2, build)
     const spring = (145 + build.susp * 27) * (0.55 + 0.0045 * p.suspension)
-    p.vy += ((floor - p.y) * spring - p.vy * (0.09 * p.suspension + 7)) * dt
-    p.y = max(floor - 0.15, p.y)
+    p.vy += ((floor - p.y) * spring - p.vy * (2 * Math.sqrt(spring) * tune.springDamping)) * dt
+    if (p.y < floor - 0.09) {
+      p.y = floor - 0.09
+      p.vy = max(0, p.vy)
+    }
     p.pitch = mix(p.pitch, pitch + (p.acc || 0) * 0.006 + p.shock * 0.09, 1 - exp(-8 * dt))
     p.roll = mix(
       p.roll,
@@ -500,19 +534,37 @@ export function step(p, k, dt, world, build, air, ground, pull = { x: 0, s: 0 })
     p.pitch -= 0.42 * dt
   }
   p.y += p.vy * dt
-  p.tilt = max(0, p.tilt + dt * (abs(p.roll) > 0.84 || abs(p.spin * v) > 13 ? 1 : -2))
+  p.tilt = max(0, p.tilt + dt * (p.ground && abs(p.roll) > tune.rollLimit ? 1 : -2))
   const throttle = k.KeyW && p.engine > 0 && p.fuel > 0 && !p.stalled ? (k.KeyF ? 0.48 : 1) : 0
   p.gas = mix(p.gas || 0, throttle, 1 - exp(-4.3 * dt))
   p.shift = max(0, p.shift - dt)
-  p.clutch = k.KeyQ || p.leverHeld ? 1 : clamp(p.shift / 0.32)
-  const ratio = (
-    build.auto
-      ? [4.2, 0, 5.6, clamp(35 / (abs(v) + 3), 1.25, 3.7)]
-      : [3.6, 0, 3.9, 2.38, 1.58, 1.11, 0.85]
-  )[p.gear + 1]
+  const assisted = build.auto || k.assist
+  // Pedal release is rate limited. Torque follows a smooth bite through the middle of travel.
+  const assistPedal = assisted && p.gear ? (1 - smooth(0.1, 1.9, abs(v))) * (1 - p.gas * 0.94) : 0
+  p.clutch =
+    k.KeyQ || p.leverHeld || p.stalled
+      ? 1
+      : max(assistPedal, clamp(p.shift / 0.32), p.clutch - dt / tune.clutchRelease)
+  const bite = 1 - smooth(tune.biteStart, tune.biteEnd, p.clutch)
+  const ratio = build.auto
+    ? p.gear === 2
+      ? clamp(35 / (abs(v) + 3), 1.25, 3.7)
+      : autoRatios[p.gear + 1]
+    : manualRatios[p.gear + 1]
   const coupled = abs(v) * ratio * 106
-  const free = 900 + p.gas * 5600
-  const rpm = mix(max(900 + p.gas * 850, coupled + p.slip * 2150), free, p.gear ? p.clutch : 1)
+  const free = tune.idle + p.gas * 5600
+  const loaded =
+    p.ground &&
+    p.gear !== 0 &&
+    bite > 0.94 &&
+    !assisted &&
+    (p.gear >= 3 ||
+      (p.gear === 2 && p.gas > 0.4) ||
+      ((k.Space || k.KeyS) && p.gas > 0.45) ||
+      sin(pitch) * Math.sign(p.gear) > 0.26)
+  const wheelRPM = max(0, v * Math.sign(p.gear)) * ratio * 106 + p.slip * 2150
+  const governed = loaded ? wheelRPM : max(tune.idle + p.gas * 850, wheelRPM)
+  const rpm = mix(free, governed, p.gear ? bite : 0)
   p.rpm = mix(
     p.rpm,
     p.stalled || p.engine <= 0 || !p.fuel ? 0 : min(build.auto ? 4950 : 6900, rpm),
@@ -529,7 +581,8 @@ export function step(p, k, dt, world, build, air, ground, pull = { x: 0, s: 0 })
   p.temp += dt * p.gas * ((100 - p.radiator) * 0.036 + max(0, air.temp - 30) * 0.058)
   if (p.temp > 112) p.engine = max(0, p.engine - dt * (p.temp - 112) * 0.17)
   p.fuel = max(0, p.fuel - dt * (0.018 + p.gas * 0.19 + max(0, 65 - p.tank) * 0.045))
-  if (p.gear > 1 && !build.auto && abs(v) < 0.95 && p.gas > 0.42 && p.clutch < 0.3) p.stalled = true
+  p.lug = loaded && p.rpm < tune.stall ? p.lug + dt : 0
+  if (p.lug > tune.lugTime) p.stalled = true
   if (coupled > 7400 && p.clutch < 0.1) p.gearbox = max(0, p.gearbox - 11 * dt)
   const torque =
     (0.35 + 0.0065 * p.drive) *
@@ -542,17 +595,14 @@ export function step(p, k, dt, world, build, air, ground, pull = { x: 0, s: 0 })
   const force =
     p.stalled || !p.engine || !p.frame || !p.fuel
       ? 0
-      : Math.sign(p.gear) *
-        ratio *
-        1.72 *
-        torque *
-        p.gas *
-        (1 - p.clutch) *
-        (1 - smooth(6100, 6800, coupled))
-  const traction = contacts.map((q) => q.grip * q.load * 2.45)
+      : Math.sign(p.gear) * ratio * 1.72 * torque * p.gas * bite * (1 - smooth(6100, 6800, coupled))
+  const traction = wheelForces
+  for (let i = 0; i < 4; i++) traction[i] = contacts[i].grip * contacts[i].load * 2.45
   // The open differential is limited by the tire with less grip.
   const axle = (l, r) => mix(2 * min(l, r), l + r, build.diff ? 0.94 : 0.18)
-  const cap = build.suv ? axle(...traction) + axle(traction[2], traction[3]) : axle(...traction)
+  const cap = build.suv
+    ? axle(traction[0], traction[1]) + axle(traction[2], traction[3])
+    : axle(traction[0], traction[1])
   const drive = clamp(force, -cap, cap)
   p.slip = mix(p.slip, clamp((abs(force) - cap) / 5), dt * 6)
   const grip = traction.reduce((m, v) => m + v, 0) / 4 / 2.45
@@ -587,15 +637,18 @@ export function step(p, k, dt, world, build, air, ground, pull = { x: 0, s: 0 })
   let forward = v,
     lateral = side
   if (p.ground) {
-    const brake = k.Space ? 8.7 : k.KeyS ? 9.5 : 0
+    if (assisted && abs(v) < 0.12 && (k.KeyS || k.Space)) p.hold = tune.hillHold
+    else p.hold = max(0, p.hold - dt)
+    const brake = k.KeyS ? tune.serviceBrake : k.Space ? tune.rearBrake : 0
     const acc = drive - p.water * (0.46 * v + 0.04 * v * abs(v)) - 9.81 * sin(pitch) - 0.005 * v * abs(v)
-    forward += acc * dt
-    const resistance = drag + grip * brake + (p.gear && !p.clutch ? (1 - p.gas) * ratio * 0.21 : 0)
+    if (assisted && p.hold > 0 && acc * Math.sign(p.gear) < 0 && abs(v) < 0.12) forward = 0
+    else forward += acc * dt
+    const resistance = drag + grip * brake + (p.gear ? bite * (1 - p.gas) * ratio * 0.21 : 0)
     forward -= clamp(forward, -resistance * dt, resistance * dt)
     lateral += 9.81 * sin(roll) * dt
     const limit = grip * 10 * (k.Space ? 0.45 : 1) * (1 - 0.25 * p.slip) * dt
     lateral -= clamp(lateral, -limit, limit)
-    p.acc = (forward - v) / dt
+    p.acc = mix(p.acc, clamp((forward - v) / dt, -12, 12), 1 - exp(-tune.transferRate * dt))
     const desired =
       (v * Math.tan(p.steer)) / 2.36 + (p.tires[0] <= 0 ? -0.15 : p.tires[1] <= 0 ? 0.15 : 0)
     p.spin = mix(p.spin, desired * (k.Space ? 1.32 : 1), 1 - exp(-dt * grip * 8))
@@ -606,6 +659,12 @@ export function step(p, k, dt, world, build, air, ground, pull = { x: 0, s: 0 })
   p.x += p.vx * dt
   p.s += p.vs * dt
   const off = abs(world.offset(p.x, p.s)) - world.width(p.s)
-  if (off > 14 || p.s < -20 || p.s > world.end + 17 || p.tilt > 0.47 || p.y < world.altitude(p.s) - 6)
+  if (
+    off > 14 ||
+    p.s < -20 ||
+    p.s > world.end + 17 ||
+    p.tilt > tune.rollTime ||
+    p.y < world.altitude(p.s) - 6
+  )
     p.fall = dt
 }

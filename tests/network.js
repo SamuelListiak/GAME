@@ -99,3 +99,34 @@ try {
 } finally {
   for (const c of clients) c.close()
 }
+
+async function request(data) {
+  const c = new WebSocket('ws://127.0.0.1:' + process.env.PORT + '/')
+  await once(c, 'open')
+  const reply = once(c, 'message')
+  c.send(JSON.stringify(data))
+  return [c, JSON.parse((await reply)[0])]
+}
+const [host, info] = await request({
+  type: 'create',
+  map: 3,
+  limit: 2,
+  name: 'Hidden',
+  private: true,
+  password: 'trail',
+})
+try {
+  assert(info.code && info.id && info.host === info.id)
+  const [, list] = await request({ type: 'list' })
+  assert(!list.rooms.some((r) => r.code === info.code))
+  const [, denied] = await request({ type: 'join', code: info.code, password: 'bad' })
+  assert(denied.error)
+  const [friend, ok] = await request({ type: 'join', code: info.code, password: 'trail' })
+  assert(ok.id && ok.map === 3)
+  const [, full] = await request({ type: 'join', code: info.code, password: 'trail' })
+  assert(full.error)
+  friend.close()
+  console.log('Private room hidden, password checked, map and limit enforced')
+} finally {
+  host.close()
+}
