@@ -1,0 +1,21 @@
+TR-ride-001:
+  requirement: Súvislá mapa mesta a 3 hôr, manuálna jazda, ručné lano a zakázané oblasti
+  adr: ADR-0001
+TR-accounts-001:
+  requirement: Prihlásenie a obnova účtu, uvoľnenie parcely
+  adr: ADR-0001
+TR-handling-001:
+  requirement: Stabilný kontakt kolies, motor, šmyk a brzdenie
+  adr: ADR-0001
+TR-garage-001:
+  requirement: Stavba auta, GLB modely, sloty, tankovanie a ukladanie
+  adr: ADR-0001
+TR-economy-001:
+  requirement: Výplaty, trh, servis a brigády
+  adr: ADR-0001
+TR-crew-001:
+  requirement: Zhodné autá na klientoch a obojstranné spojenie
+  adr: ADR-0001
+TR-peaks-001:
+  requirement: Dvanásť odlišných výstupov, posledný vo dvojici, úkryty a zber
+  adr: ADR-0001

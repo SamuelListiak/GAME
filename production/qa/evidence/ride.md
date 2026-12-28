@@ -1,0 +1,1 @@
+Pri predbežnej jazdnej zostave v okne 1280 × 800 sa načítal Rys s kolesami a zadnými svetlami, diaľkomer, prvý prevod, stanica a mesto. Konzola bez chyby. Po zapojení účtov sa pri štarte načítalo prihlasovanie a predná časť Rysa s navijakom na Javorovom vrchu. Automatické testy overujú manipuláciu s lanom a blokovanie v zakázanej zóne.

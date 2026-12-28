@@ -1,0 +1,7 @@
+sidewall = revolve([(.21,-.105),(.277,-.116),(.316,-.111),(.337,-.089),(.344,-.061),(.344,.061),(.337,.089),(.316,.111),(.277,.116),(.21,.105)],segs=36) | cut(cyl(.222,.39,segs=36)) | rot(0,90,0) | smooth() | mat("black",color=(0.123,0.156,0.179),metallic=.22,roughness=.60) | group("wheel")
+rimEdge = pipe(.236,.214,.025,segs=48) | rot(0,90,0) | move(.116,0,0) | mat("alloy",color=(0.761,0.792,0.815),metallic=.62,roughness=.34) | group("wheel")
+rim = pipe(.228,.209,.211,segs=40) | rot(0,90,0) | mat("alloy",color=(0.761,0.792,0.815),metallic=.62,roughness=.34) | group("wheel")
+disc = cyl(.202,.063,segs=40,axis=x) | mat("iron",color=(0.307,0.332,0.366),metallic=.49,roughness=.45) | group("wheel")
+spoke = box(.035,.043,.179,at=(.105,0,.123),rot=(15,0,0)) | bevel(all,.009,segs=1) | radial(9,axis=x) | mat("alloy",color=(0.761,0.792,0.815),metallic=.62,roughness=.34) | group("wheel")
+hub = cyl(.075,.053,axis=x,at=(.094,0,0)) | mat("black",color=(0.123,0.156,0.179),metallic=.22,roughness=.60) | group("wheel")
+emblem = cyl(.032,.012,axis=x,at=(.124,0,0)) | mat("gold",color=(0.926,0.658,0.332),metallic=.54,roughness=.32) | group("wheel")

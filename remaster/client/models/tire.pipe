@@ -1,0 +1,12 @@
+# Sculta Z-up wheel, outside at +X. Radius 430 mm.
+carcass = revolve([(.225,-.155),(.35,-.17),(.405,-.135),(.405,.135),(.35,.17),(.3,.18),(.225,.155)],segs=32) | rot(0,90,0) | smooth() | mat("rubber",color=(0.133,0.147,0.160),roughness=.92) | group("wheel")
+lugA = box(.195,.072,.054,at=(.079,0,.402),rot=(0,0,15)) | radial(24,axis=x) | mat("rub2",color=(0.164,0.179,0.196),roughness=.78) | group("wheel")
+lugB = box(.165,.068,.054,at=(-.101,0,.402),rot=(0,0,-15)) | radial(24,axis=x) | rot(7.5,0,0) | mat("rub2",color=(0.164,0.179,0.196),roughness=.78) | group("wheel")
+rib = box(.022,.056,.073,at=(.17,0,.362),rot=(0,0,10)) | radial(24,axis=x) | mat("rub2",color=(0.164,0.179,0.196),roughness=.78) | group("wheel")
+barrel = cyl(.235,.285,segs=24,axis=x) | mat("iron",color=(0.307,0.332,0.366),metallic=.49,roughness=.45) | group("wheel")
+lock = pipe(.243,.208,.035,segs=24) | rot(0,90,0) | move(.154,0,0) | mat("gold",color=(0.926,0.658,0.332),metallic=.54,roughness=.32) | group("wheel")
+spokes = box(.042,.055,.147,at=(.144,0,.145),rot=(0,0,8)) | radial(6,axis=x) | mat("alloy",color=(0.761,0.792,0.815),metallic=.62,roughness=.34) | group("wheel")
+bolts = cyl(.01,.012,segs=6,axis=x,at=(.174,0,.226)) | radial(12,axis=x) | mat("alloy",color=(0.761,0.792,0.815),metallic=.62,roughness=.34) | group("wheel")
+center = cyl(.092,.04,segs=12,axis=x,at=(.166,0,0)) | mat("black",color=(0.123,0.156,0.179),metallic=.22,roughness=.60) | group("wheel")
+cap = cyl(.044,.014,segs=6,axis=x,at=(.19,0,0)) | mat("gold",color=(0.926,0.658,0.332),metallic=.54,roughness=.32) | group("wheel")
+stud = cyl(.011,.012,segs=6,axis=x,at=(.19,0,.066)) | radial(6,axis=x) | mat("alloy",color=(0.761,0.792,0.815),metallic=.62,roughness=.34) | group("wheel")

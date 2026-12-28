@@ -2,18 +2,20 @@
   "name": "game",
   "version": "1.0.0",
   "description": "Ridgeline – a cooperative Three.js mountain expedition",
-  "main": "server.js",
+  "main": "remaster/server/main.js",
   "scripts": {
-    "test": "node tests/unit/driving.test.js && node tests/sim.test.js && node tests/crew.test.js && node tests/geometry.test.js && node tests/drive.js",
-    "start": "node server.js",
-    "dev": "node server.js",
-    "test:browser": "node tests/run.js view,0,1,2,3,4,5 live integration/rooms integration/menus",
-    "test:network": "node tests/run.js network",
-    "format": "prettier --write public tests server.js"
+    "start": "node remaster/server/main.js",
+    "dev": "npm start",
+    "test": "node --test remaster/tests/*.test.js",
+    "test:browser": "node remaster/tests/browser.js",
+    "format": "prettier --write remaster/**/*.js remaster/client/*.{css,html}",
+    "test:scenery": "node remaster/tests/scenery.js",
+    "profile": "node remaster/tests/profile-server.js"
   },
   "keywords": [],
   "type": "module",
   "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
     "@fontsource/barlow": "^6.0.0",
     "@fontsource/barlow-condensed": "^6.0.0",
     "three": "^0.171.0",

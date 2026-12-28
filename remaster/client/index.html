@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="sk">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ridgeline • Dvanásť vrcholov</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/client/game.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "/three.js",
+          "three/addons/": "/addons/",
+          "@dimforge/rapier3d-compat": "/rapier.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <section id="hud" hidden>
+      <header><strong id="place"></strong><span id="target"></span><b id="money"></b></header>
+      <div id="weather"></div>
+      <div id="dash"></div>
+      <div id="hint"></div>
+      <div id="cable"></div>
+      <div id="keys"></div>
+    </section>
+    <div id="notice" role="status">Načítavam pohorie…</div>
+    <dialog id="panel"></dialog>
+    <script type="module" src="/client/game.js"></script>
+  </body>
+</html>
