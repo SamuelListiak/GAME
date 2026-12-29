@@ -6,6 +6,9 @@ import { Box3, Vector3 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { makeCar, preloadCars, previewWinch, poseWheels } from '../client/vehicle.js'
 import { basic, CFG, DRIVE } from '../shared/config.js'
+import { jig, slots, series } from '../shared/bodywork.js'
+import { bodyMesh } from '../client/panel-mesh.js'
+import { wheelStyles } from '../shared/tuning.js'
 
 const parts = Object.fromEntries([...basic, 'winch', 'tow', 'awd'].map((key) => [key, 1]))
 const bounds = (object) => new Box3().setFromObject(object, true)
@@ -19,6 +22,109 @@ before(async (t) => {
     return this.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length), '')
   })
   await preloadCars()
+})
+
+test('all 72 panel templates have distinct finite geometry shared across builds', () => {
+  const surfaces = new Set()
+  for (const slot of slots)
+    for (let id = 1; id <= 12; id++) {
+      const mesh = bodyMesh(slot, id),
+        copy = bodyMesh(slot, id)
+      const seen = []
+      for (const [index, child] of mesh.children.entries()) {
+        const geo = child.geometry
+        assert.equal(geo, copy.children[index].geometry)
+        const { position, normal } = geo.attributes
+        assert.ok(position.array.every(Number.isFinite) && normal.array.every(Number.isFinite))
+        assert.ok(geo.index.array.every((i) => i < position.count))
+        seen.push(Buffer.from(position.array.buffer).toString('base64'))
+      }
+      surfaces.add(seen.join('/'))
+    }
+  assert.equal(surfaces.size, 72)
+})
+
+test('all twenty rim shapes and three engines have distinct finite 3D geometry', () => {
+  function geometry(root) {
+    const surface = []
+    root.traverse((child) => {
+      if (!child.isMesh) return
+      const { position, normal } = child.geometry.attributes
+      assert.ok(position.array.every(Number.isFinite) && normal.array.every(Number.isFinite))
+      surface.push(Buffer.from(position.array.buffer).toString('base64'))
+    })
+    assert.ok(surface.length)
+    return surface.join('/')
+  }
+  const rims = new Set(),
+    engines = new Set()
+  for (const rim of wheelStyles.keys()) {
+    const tier = 1 + (rim % 3)
+    const car = makeCar({ shell: series(1), rim, parts: { ...parts, engine: tier, wheels: tier } })
+    const wheels = car.userData.wheels
+    assert.equal(wheels.length, 4)
+    const designs = wheels.map((w) => w.getObjectByName('rim-' + rim))
+    for (const design of designs)
+      assert.equal(design.children[0].geometry, designs[0].children[0].geometry)
+    rims.add(geometry(designs[0]))
+    engines.add(geometry(car.getObjectByName('engine')))
+  }
+  assert.equal(engines.size, 3)
+  assert.equal(rims.size, 20)
+})
+
+test('all wing edges meet the same vertices on every door and bumper', () => {
+  function edge(slot, id, z) {
+    const position = bodyMesh(slot, id).getObjectByName('paint').geometry.attributes.position
+    const samples = new Set()
+    for (let i = 0; i < position.count; i++) {
+      if (Math.abs(position.getZ(i) - z) < 0.00001)
+        samples.add(position.getX(i).toFixed(5) + ',' + position.getY(i).toFixed(5))
+    }
+    return samples
+  }
+  for (const [neighbour, z] of [
+    ['front', -1.96],
+    ['doors', -0.78],
+    ['doors', 0.78],
+    ['rear', 1.96],
+  ]) {
+    const common = edge('wings', 1, z)
+    assert.ok(common.size >= 40)
+    for (let i = 1; i <= 12; i++) {
+      assert.deepEqual(edge('wings', i, z), common)
+      const joint = edge(neighbour, i, z)
+      for (const point of common) assert.ok(joint.has(point), neighbour + i + ' at ' + point)
+    }
+  }
+})
+
+test('the B pillar of every cabin follows the fitted door layout', () => {
+  for (let id = 1; id <= 12; id++) {
+    const glass = (doors) => bodyMesh('cabin', id, doors).getObjectByName('glass').geometry
+    assert.notEqual(glass(1), glass(12))
+    assert.equal(glass(1), glass(5))
+    assert.equal(glass(4), glass(12))
+  }
+})
+
+test('mixed shells share axle centres, badge rail and both winch mounts on every bumper', () => {
+  for (let id = 1; id <= 12; id++)
+    for (const mount of ['front', 'rear']) {
+      const shell = { ...series(13 - id), front: id, rear: id }
+      const car = makeCar({ shell, parts, mount })
+      for (const slot of slots) assert.ok(car.getObjectByName(slot)?.visible)
+      const data = car.userData
+      assert.ok(data.badgeRail)
+      assert.deepEqual(data.sticker.toArray(), jig.sticker)
+      assert.ok(data.sticker.y - 0.075 > data.plate.y + 0.068)
+      assert.ok(data.plate.y - 0.068 > bounds(data.winch).max.y)
+      assert.ok(bounds(data.winch).containsPoint(data.hook))
+      close(data.winch.position.z, mount === 'front' ? -jig.mount : jig.mount)
+      const rear = bounds(car.getObjectByName('rear'))
+      assert.ok(rear.max.x > 0.8 && rear.min.x < -0.8 && rear.max.y - rear.min.y > 0.8)
+      for (const wheel of data.wheels) close(bounds(wheel).min.y, 0, 0.01)
+    }
 })
 
 for (const [model, name] of CFG.models.entries()) {
@@ -105,7 +211,7 @@ for (const [model, name] of CFG.models.entries())
   })
 test('upgraded suspension raises each body but keeps the hubs and axles on the contact plane', () => {
   for (const model of CFG.models.keys()) {
-    const car = makeCar({ model, parts: { ...parts, suspension: 5 } })
+    const car = makeCar({ model, parts: { ...parts, suspension: 3 } })
     const { lift, radius, wheels, suspension } = car.userData
     assert.ok(lift > 0)
     car.position.y = lift

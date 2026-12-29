@@ -164,7 +164,7 @@ function strip(awards) {
 }
 
 function decal(car, row, count) {
-  const size = Math.min(0.174, 1.18 / count)
+  const size = Math.min(0.15, 1.39 / count)
   const print = new T.Mesh(
     new T.PlaneGeometry(size * count, size),
     new T.MeshBasicMaterial({
@@ -216,13 +216,20 @@ function remove(marker) {
   if (marker.isMesh) marker.geometry.dispose()
 }
 
+export function displayAwards(car, stickers) {
+  const awards = Object.entries(stickers || {}).filter(([id, m]) => id >= 1 && id <= 12 && metal[m])
+  const row = awards.length ? strip(awards) : null
+  const print = row && car.userData.badgeRail ? decal(car, row, awards.length) : null
+  return { row, print, count: awards.length, release: () => remove(print) }
+}
+
 /** Keep label textures stable until the avatar switches seats or a medal changes. */
 export function badges(scene) {
   const cache = new Map()
   return function update(players, me, camera, actors) {
     for (const [name, old] of cache) {
       if (actors.get(name)?.car === old.car) continue
-      remove(old.print)
+      old.release()
       remove(old.label)
       cache.delete(name)
     }
@@ -231,12 +238,7 @@ export function badges(scene) {
       if (!actor) continue
       let record = cache.get(p.name)
       if (!record) {
-        const awards = Object.entries(p.car.stickers || {}).filter(
-          ([id, m]) => id >= 1 && id <= 12 && metal[m]
-        )
-        const row = awards.length ? strip(awards) : null
-        const print = row && p.car.parts.body ? decal(actor.car, row, awards.length) : null
-        record = { car: actor.car, row, print, count: awards.length }
+        record = { car: actor.car, ...displayAwards(actor.car, p.car.stickers) }
         cache.set(p.name, record)
       }
       const foot = !!p.foot

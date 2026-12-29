@@ -1,9 +1,9 @@
-import { notebook, surroundings } from './notebook.js'
 import { showroom } from './showroom.js'
+import { notebook, surroundings } from './notebook.js'
 import { login } from './login.js'
 import { makeView } from './scene.js'
 import { showMap } from './map.js'
-import { mountains, forbidden, huts } from '../shared/world.js'
+import { mountains, forbidden, huts, localSurvey } from '../shared/world.js'
 import { CFG, TEAM, EVENTS } from '../shared/config.js'
 const $ = (id) => document.getElementById(id),
   canvas = $('view'),
@@ -24,7 +24,7 @@ function note(msg) {
   timer = setTimeout(() => ($('notice').textContent = ''), 3600)
 }
 const view = await makeView(canvas)
-view.studio = showroom(view.renderer)
+view.studio = showroom(view.renderer, view.scene.environment)
 const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host)
 function send(type, data = {}) {
   if (ws.readyState === 1) ws.send(JSON.stringify({ ...data, type }))
@@ -66,6 +66,8 @@ ws.onmessage = ({ data }) => {
     book.draw()
   }
   if (msg.note) note(msg.note)
+  if (msg.profile || msg.prices || msg.note || msg.error) view.studio.refresh(msg)
+  if ('survey' in msg) localSurvey(msg.survey)
   if (msg.broken) view.broken(msg.broken)
   if (msg.players) {
     players = msg.players
@@ -85,13 +87,19 @@ function markup(id, html) {
 function hud() {
   const { s, foot, gear, rope, car } = me,
     pos = foot || s
-  const dest = me.run ? mountains[me.run.id - 1].path[me.run.next] : goal,
+  const secret = me.run?.id === 12
+  const dest = me.run && !secret ? mountains[me.run.id - 1].path[me.run.next] : goal,
     dir = Math.atan2(pos.x - dest.x, pos.z - dest.z) - view.angle
   $('place').textContent = me.run
-    ? mountains[me.run.id - 1].name + ' · ' + Math.max(0, me.elapsed / 1000).toFixed(1) + ' s'
+    ? (secret ? 'White Crown' : mountains[me.run.id - 1].name) +
+      ' · ' +
+      Math.max(0, me.elapsed / 1000).toFixed(1) +
+      ' s'
     : goal.name
-  $('target').innerHTML =
-    `<span style="display:inline-block;transform:rotate(${-dir}rad)">↑</span> ${Math.round(dist(pos, dest))} m`
+  $('target').hidden = secret
+  $('target').innerHTML = secret
+    ? ''
+    : `<span style="display:inline-block;transform:rotate(${-dir}rad)">↑</span> ${Math.round(dist(pos, dest))} m`
   $('money').textContent = (profile.cash ?? CFG.cash) + ' $'
   markup(
     'dash',
@@ -118,12 +126,13 @@ function hud() {
       ? 'Klikni na auto so sprejom v ruke'
       : near.sign
         ? 'G • Upraviť ceduľu'
-        : near.drop >= 0
-          ? 'B • Použiť diely pred dielňou'
-          : 'B • Notebook　 /　 Kúpiť, namontovať a uložiť'
+        : 'B • Notebook　 /　 Karoséria a tuning'
   if (near.pump) $('hint').textContent = 'F • Natankovať za ' + CFG.fuelPrice + ' $'
   if (!foot && !near.pump && !me.run && car.fuel <= 1)
     $('hint').textContent = 'Málo paliva • M → Benzínka'
+  if (!foot && s.sink > 0.66)
+    $('hint').textContent = 'Zapadol si • R vystúpiť a pripnúť navijak · I pritiahnuť · H pomoc'
+  else if (!foot && s.sink > 0.18) $('hint').textContent = 'Hlboké blato • udržuj rýchlosť alebo vycúvaj'
   if (me.busy)
     $('hint').textContent =
       { fill: 'Tankovanie', rescue: 'Núdzový odťah', fall: 'Záchrana', job: 'Brigáda' }[me.busy.type] +
@@ -144,8 +153,16 @@ function hud() {
       : weather
         ? weather.safe
           ? 'Úkryt • v bezpečí'
-          : { rockfall: 'Padanie skál', storm: 'Búrka', blizzard: 'Snehová víchrica' }[weather.kind] +
-            (weather.warning ? ' o ' + weather.warning + ' s' : ' • hľadaj úkryt')
+          : {
+              rockfall: 'Padanie skál',
+              storm: 'Búrka',
+              rain: 'Lejak',
+              blizzard: 'Snehová víchrica',
+              avalanche: 'Lavína',
+              landslide: 'Zosuv pôdy',
+              tornado: 'Tornádo',
+              sandstorm: 'Piesočná búrka',
+            }[weather.kind] + (weather.warning ? ' o ' + weather.warning + ' s' : ' • hľadaj úkryt')
         : ''
   if (me.warning && me.run) $('hint').textContent = me.warning
   if (me.invite) $('hint').textContent = 'T • Prijať lano od ' + me.invite.by
@@ -184,7 +201,7 @@ addEventListener('keydown', (e) => {
   }
   down.add(key)
   const near = surroundings(me)
-  if (key === 'KeyB' && near.garage && !me.rope) book.open(near.drop >= 0 ? 1 : 0)
+  if (key === 'KeyB' && near.garage && !me.rope) book.open()
   if (key === 'KeyG' && near.sign) book.sign()
   if (key === 'KeyT') {
     const nearby = players.filter((p) => p !== me && dist(p.s, me.s) <= TEAM.range)
@@ -311,7 +328,7 @@ canvas.onwheel = (e) => view.zoom(e.deltaY)
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000)
   last = now
-  if (view.studio.active) view.studio.draw()
+  if (view.studio.active) view.studio.draw(dt)
   else if (me) view.render(players, me, dt)
   else if (!name && (!start.frame || now - start.frame > 80)) {
     start.draw(now)

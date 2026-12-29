@@ -1,3 +1,5 @@
+import { bodyGrade } from '../shared/bodywork.js'
+import { basic } from '../shared/config.js'
 import { mountains, lots, approach } from '../shared/world.js'
 import { CFG, SHOP, RACE } from '../shared/config.js'
 import { distance } from './ride.js'
@@ -12,7 +14,11 @@ export function award(p, id, seconds) {
     CFG.rewards[i] * (old >= medal ? CFG.repeat : CFG.bonus[medal] - CFG.bonus[old])
   )
   b.cash += pay
-  if (!old || seconds < b.records[id].seconds) b.records[id] = { seconds, medal }
+  // A medal upgrade on a longer course must not overwrite an older, faster record.
+  b.records[id] = {
+    seconds: Math.min(seconds, b.records[id]?.seconds ?? Infinity),
+    medal: Math.max(old, medal),
+  }
   p.car.stickers[id] = Math.max(p.car.stickers[id] || 0, medal)
   p.run = null
   p.commit()
@@ -25,12 +31,17 @@ export function cancel(p, text) {
   p.run = null
   p.notify(text)
 }
+export function expeditionReady(car) {
+  return (
+    car.saved &&
+    bodyGrade(car.shell) === 3 &&
+    basic.every((key) => car.parts[key] === 3) &&
+    !!(car.parts.winch && car.parts.awd && car.parts.tow)
+  )
+}
 export function secured(p, q = p.partner) {
   return (
-    !!q &&
-    p.partner === q &&
-    q.partner === p &&
-    [p, q].every((a) => a.driving && a.car.saved && a.car.parts.awd && a.car.parts.tow)
+    !!q && p.partner === q && q.partner === p && [p, q].every((a) => a.driving && expeditionReady(a.car))
   )
 }
 export function race(p, now, partner) {
@@ -45,7 +56,9 @@ export function race(p, now, partner) {
     }
     if (m.id === 12 && !secured(p, partner)) {
       if (!p.warned || now - p.warned > 4000) {
-        p.notify('Potrebujete dve autá 4×4 spojené lanom.')
+        p.notify(
+          'Obe autá vyžadujú celú karosériu a všetkých 8 dielov T3, 4×4, navijak a vzájomné istenie lanom.'
+        )
         p.warned = now
       }
       return

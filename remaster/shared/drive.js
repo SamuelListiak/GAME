@@ -42,6 +42,8 @@ export class Drive {
   /** Reset pose and motion after recovery, e.g. car.reset(x,z,heading). */
   reset(x, z, yaw = 0) {
     this.pitchRate = this.rollRate = 0
+    this.sink = this.dirt = 0
+    this.surface = null
     this.yaw = yaw
     this.heat = this.slip = this.steer = this.speed = this.pitch = this.roll = 0
     this.p.x = x
@@ -105,6 +107,7 @@ export class Drive {
       0,
       Math.min(D.winchMax, (dist - rope.length) * D.cableRate - along * D.cableDamping)
     )
+    if (force > 1.3) this.sink = Math.max(0, this.sink - dt * force * 0.37)
     this.impulse.x += (force * dx) / dist
     this.impulse.z += (force * dz) / dist
     this.impulse.y += clamp((force * dy) / dist, D.lift)
@@ -142,23 +145,44 @@ export class Drive {
   }
   tires(input, stats) {
     const { s, c, p, v } = this
-    const type = this.ground.surface(p.x, p.z)
+    const field = this.ground.terrainAt?.(p.x, p.z)
+    const type = (this.surface = field?.type ?? this.ground.surface(p.x, p.z))
+    const { kind, strength = 0, impact = 0 } = stats.weather || {}
+    const wet = kind === 'storm' || kind === 'rain' ? strength : 0
+    const powder = kind === 'blizzard' || kind === 'sandstorm' ? strength : 0
+    const speed = Math.hypot(v.x, v.z)
+    if (type === 'mud')
+      this.dirt = Math.min(1, this.dirt + dt * (0.036 * speed + 0.08 * Number(!!input.gas)))
+    else if (type === 'water' || wet)
+      this.dirt = Math.max(0, this.dirt - dt * (type === 'water' ? 0.33 : 0.018 * wet))
+    const deep = field?.deep
+    const resistance = (stats.awd ? 0.54 : 1) * (stats.wheels === 3 ? 0.67 : 1)
+    if (!deep) this.sink = Math.max(0, this.sink - 2 * dt)
+    else if (speed < 2.5 && input.gas)
+      this.sink = Math.min(1, this.sink + dt * resistance * (0.7 + wet * 0.43))
+    else if (speed > 3) this.sink = Math.max(0, this.sink - dt * 0.72)
+    const contact =
+      (deep ? 0.62 : 1) * (1 - 0.18 * wet - 0.12 * powder - 0.37 * impact) * (1 - this.sink * 0.91)
     const [traction, rolling] = D.surfaces[type] ?? D.surfaces.grass
     const compression = this.floor - p.y
     const grounded = compression >= -D.droop
-    const grip = grounded ? traction * D.tires[(stats.wheels || 1) - 1] : 0
+    const grip = grounded ? contact * traction * D.tires[(stats.wheels || 1) - 1] : 0
     const forward = (this.speed = -s * v.x - c * v.z),
       side = c * v.x - s * v.z
     const assist = stats.awd ? D.awd : 1
     const power = this.engine(input, stats, grounded, grip * assist)
     const gravity = grounded ? D.gravity / Math.hypot(1, this.grade, this.bank) : 0
     const drag = forward * Math.abs(forward) * D.airDrag
-    const resist = rolling + (input.park ? D.park : input.brake ? D.brakes : 0)
+    const resist =
+      rolling +
+      (deep ? 1.48 * resistance + speed * 0.43 : 0) +
+      (input.park ? D.park : input.brake ? D.brakes : 0)
     const downhill = power - gravity * this.grade - drag
-    const along = downhill - clamp(forward / dt + downhill, Math.min(resist, grip * D.brakeGrip))
+    const along =
+      downhill - clamp(forward / dt + downhill, Math.min(resist, grip * D.brakeGrip) + this.sink * 3.1)
     const across = -gravity * this.bank - clamp(side / dt - gravity * this.bank, grip * D.lateral)
     this.impulse.x = across * c - along * s + (stats.wind || 0)
-    this.impulse.z = -across * s - along * c
+    this.impulse.z = -across * s - along * c + impact * (kind === 'avalanche' ? 5.8 : 3.1)
     const spring = D.spring[(stats.suspension || 1) - 1]
     // Damper velocity is relative to the contact plane, so a steady climb
     // doesn't consume suspension travel even when world Y changes rapidly.
@@ -247,6 +271,9 @@ export class Drive {
       speed,
       heat,
       slip,
+      dirt: Math.round(this.dirt * 100) / 100,
+      sink: Math.round(this.sink * 100) / 100,
+      surface: this.surface,
       steer: this.steer,
       travel: this.travel.slice(),
     }

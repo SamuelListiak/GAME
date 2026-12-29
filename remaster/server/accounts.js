@@ -43,7 +43,8 @@ function verifyOrigin({ req }) {
   const publicOrigin = process.env.RIDGE_ORIGIN
   const localOrigin =
     /^(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$/.test(host) && origin === 'http://' + host
-  return localOrigin || (publicOrigin?.startsWith('https://') && origin === publicOrigin)
+  const configuredOrigin = publicOrigin && origin === publicOrigin && new URL(publicOrigin).host === host
+  return localOrigin || configuredOrigin
 }
 function allow(map, key) {
   const now = Date.now()

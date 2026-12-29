@@ -10,6 +10,25 @@ const libs = {
   '/addons/loaders/GLTFLoader.js': 'three/examples/jsm/loaders/GLTFLoader.js',
   '/addons/utils/BufferGeometryUtils.js': 'three/examples/jsm/utils/BufferGeometryUtils.js',
 }
+for (const module of [
+  'objects/Sky',
+  'math/SimplexNoise',
+  'postprocessing/EffectComposer',
+  'postprocessing/Pass',
+  'postprocessing/ShaderPass',
+  'postprocessing/MaskPass',
+  'postprocessing/RenderPass',
+  'postprocessing/SSAOPass',
+  'postprocessing/UnrealBloomPass',
+  'postprocessing/OutputPass',
+  'shaders/CopyShader',
+  'shaders/SSAOShader',
+  'shaders/LuminosityHighPassShader',
+  'shaders/OutputShader',
+  'shaders/FXAAShader',
+]) {
+  libs['/addons/' + module + '.js'] = 'three/examples/jsm/' + module + '.js'
+}
 const mime = {
   html: 'text/html',
   css: 'text/css',
@@ -36,7 +55,9 @@ export const http = createServer(async (req, res) => {
       path.endsWith('.html') &&
       bytes.toString().match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1]
     const allowMap = importMap
-      ? " 'sha256-" + createHash('sha256').update(importMap).digest('base64') + "'"
+      ? " 'sha256-" +
+        createHash('sha256').update(importMap.replace(/\r\n?/g, '\n')).digest('base64') +
+        "'"
       : ''
     res.writeHead(200, {
       'Content-Type': mime[path.split('.').pop()],
@@ -54,11 +75,14 @@ export const http = createServer(async (req, res) => {
 })
 export function listen() {
   const host = process.env.HOST || '127.0.0.1'
+  const origin = process.env.RIDGE_ORIGIN || ''
+  const directTailnet = /^http:\/\/100(?:\.\d{1,3}){3}:\d+$/.test(origin)
   if (
     !['localhost', '127.0.0.1', '::1'].includes(host) &&
-    !process.env.RIDGE_ORIGIN?.startsWith('https://')
+    !origin.startsWith('https://') &&
+    !directTailnet
   )
-    throw Error('Use an HTTPS proxy and configure RIDGE_ORIGIN for multiplayer outside localhost.')
+    throw Error('Configure an HTTPS proxy or an exact Tailscale HTTP origin in RIDGE_ORIGIN.')
   http.listen(Number(process.env.PORT ?? 3080), host, () =>
     console.log('http://' + host + ':' + http.address().port)
   )

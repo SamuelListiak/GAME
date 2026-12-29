@@ -1,23 +1,29 @@
 import * as T from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { staticInstances, bakedGeometry } from './instances.js'
+import { buildingMaterials } from './masonry.js'
+import {buildVillage,villageMaterials,laneShader} from './village.js'
+import {parkedCars} from '../shared/village.js'
+import { makeCar, contactPlane, contactMaterial } from './vehicle.js'
 import {
-  buildings,
-  streetProps,
-  plazaTrees,
-  avenueTrees,
-  pumps,
+  townTrees,
   huts,
+  temples,
   mountains,
   features,
   height,
-  surface,
   noise,
   forbiddenZones,
   approach,
   bridgeAt,
+  sectorRevision,
+  terrainAt,
 } from '../shared/world.js'
-import { WORLD as W } from '../shared/config.js'
+import { WORLD as W, basic } from '../shared/config.js'
 const { sin, cos, hypot, floor, PI, abs } = Math
+import { meadow } from '../shared/wilderness.js'
 const n = W.cell
+const planted = new Set(townTrees)
 const shapes = {
   box: new T.BoxGeometry(),
   stone: new T.DodecahedronGeometry(1),
@@ -27,38 +33,16 @@ const shapes = {
 }
 const matt = new T.MeshStandardMaterial({ roughness: 0.88, flatShading: true })
 const leaf = ['#a94922', '#cd7226', '#bca440', '#e7a43a', '#8e983e']
-const cladding = ['#d9cdb6', '#aa7556', '#bfbdb1', '#796a5c', '#90665c', '#a1b3ac']
-const asphalt = '#585a5a',
-  metal = '#283638',
+const metal = '#283638',
   accent = '#ffab28'
-// Build a low-poly crown from irregular clusters rather than a single convex hull.
-function broadLeaf() {
-  const positions = [],
-    tint = []
-  const tuft = new T.IcosahedronGeometry(1).attributes.position
-  for (let i = 0; i < 34; i++) {
-    const a = i * 2.39996,
-      u = ((i + 0.5) / 34) * 2 - 1,
-      w = Math.sqrt(1 - u * u)
-    const x = 0.72 * w * sin(a),
-      z = 0.72 * w * cos(a),
-      y = 0.73 * u
-    const size = 0.27 + 0.22 * noise(i, 11),
-      value = 0.83 + u * 0.16
-    for (let j = 0; j < tuft.count; j++) {
-      const k =
-        size * (0.87 + 0.28 * noise(i, Math.round(tuft.getX(j) * 21), Math.round(tuft.getZ(j) * 16)))
-      positions.push(x + k * tuft.getX(j), y + k * tuft.getY(j), z + k * tuft.getZ(j))
-      tint.push(value + noise(i, 16) * 0.2, value + 0.19 * noise(i, 3), value)
-    }
-  }
-  const geo = new T.BufferGeometry()
-  geo.setAttribute('position', new T.Float32BufferAttribute(positions, 3))
-  geo.setAttribute('color', new T.Float32BufferAttribute(tint, 3))
-  geo.computeVertexNormals()
-  return geo
-}
-shapes.crown = broadLeaf()
+// Per-instance tint in linear space keeps variation across repeated leaf clusters.
+const foliage = [
+  new T.Color(1.05, 1.16, 0.9),
+  new T.Color(1.32, 1.24, 0.72),
+  new T.Color(1.66, 1.17, 0.59),
+  new T.Color(1.18, 1.07, 0.83),
+  new T.Color(1.86, 1.05, 0.58),
+]
 // Pointing individual boughs outward gives the silhouette a broken edge at close range.
 function fir() {
   const pos = []
@@ -96,63 +80,54 @@ function fir() {
   geo.computeVertexNormals()
   return geo
 }
-// Hipped tile roof, shared between apartment blocks.
-const roofVertices = []
-const roofBase = [
-  [-1, 0, -1],
-  [-1, 0, 1],
-  [1, 0, 1],
-  [1, 0, -1],
-]
-const ridge = [
-  [-0.54, 1, 0],
-  [-0.54, 1, 0],
-  [0.54, 1, 0],
-  [0.54, 1, 0],
-]
-for (let i = 0; i < 4; i++) {
-  const j = (i + 1) % 4
-  roofVertices.push(...roofBase[i], ...roofBase[j], ...ridge[i])
-  if (i % 2) roofVertices.push(...ridge[i], ...roofBase[j], ...ridge[j])
-}
-shapes.hipRoof = new T.BufferGeometry()
-shapes.hipRoof.setAttribute('position', new T.Float32BufferAttribute(roofVertices, 3))
-shapes.hipRoof.computeVertexNormals()
 shapes.fir = fir()
-shapes.planter = new T.CylinderGeometry(1, 1, 1, 28)
-const leafMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.98 })
+const shadowCasters = new Set(['structure','brick','concrete','timber','tiles'])
 const stamp = new T.Object3D(),
   color = new T.Color()
 /** Local instance batches share geometry across streamed sections. */
-function batch(group, shadows = true) {
+function batch(group, { materials = {}, models = {}, village } = {}) {
   const pool = {}
   function put(shape, col, x, y, z, w, h, d, yaw = 0, tilt = 0, bank = 0) {
     ;(pool[shape] ??= []).push([col, x, y, z, w, h, d, yaw, tilt, bank])
   }
   function finish() {
     for (const [key, items] of Object.entries(pool)) {
-      const mesh = new T.InstancedMesh(shapes[key], key === 'crown' ? leafMat : matt, items.length)
-      mesh.castShadow = shadows
-      mesh.receiveShadow = true
+      const material = models[key]?.material ?? materials[key] ?? matt
+      const geometry = models[key]?.geometry ?? shapes[key] ?? shapes.box
+      const cast = shadowCasters.has(key)
+      const mesh = village ? null : new T.InstancedMesh(geometry, material, items.length)
+      const cells = new Map()
       items.forEach(([col, x, y, z, w, h, d, yaw, tilt, bank], i) => {
         stamp.position.set(x, y, z)
         stamp.scale.set(w, h, d)
         stamp.rotation.set(tilt, yaw, bank, 'YXZ')
         stamp.updateMatrix()
-        mesh.setMatrixAt(i, stamp.matrix)
-        mesh.setColorAt(i, color.set(col))
+        if (village) {
+          const id = floor(x / 30) + ',' + floor(z / 30)
+          if (!cells.has(id)) cells.set(id, { region: group, items: [] })
+          cells.get(id).items.push({ matrix: stamp.matrix.clone(), color: new T.Color(col) })
+        } else {
+          mesh.setMatrixAt(i, stamp.matrix)
+          mesh.setColorAt(i, color.set(col))
+        }
       })
+      if (village) {
+        village.add(key, geometry, material, cast, cells)
+        continue
+      }
+      mesh.castShadow = cast
+      mesh.receiveShadow = true
+      mesh.frustumCulled = true
+      mesh.matrixAutoUpdate = false
+      mesh.computeBoundingSphere()
       group.add(mesh)
     }
+    for (const key of Object.keys(pool)) delete pool[key]
   }
   return { put, box: (...a) => put('box', ...a), finish }
 }
 
-function sign(group, text, x, y, z, width, angle = 0, bg = '#213e3a', fg = '#ffffff') {
-  const c = document.createElement('canvas')
-  c.width = 512
-  c.height = 100
-  const p = c.getContext('2d')
+function paintSign(p, text, bg = '#213e3a', fg = '#ffffff') {
   p.fillStyle = bg
   p.fillRect(0, 0, 512, 100)
   p.strokeStyle = fg
@@ -162,6 +137,13 @@ function sign(group, text, x, y, z, width, angle = 0, bg = '#213e3a', fg = '#fff
   p.fillStyle = fg
   p.font = 'bold 54px sans-serif'
   p.fillText(text, 256, 69, 470)
+}
+
+function sign(group, text, x, y, z, width, angle = 0, bg, fg) {
+  const c = document.createElement('canvas')
+  c.width = 512
+  c.height = 100
+  paintSign(c.getContext('2d'), text, bg, fg)
   const map = new T.CanvasTexture(c)
   map.colorSpace = T.SRGBColorSpace
   const panel = new T.Mesh(
@@ -173,424 +155,158 @@ function sign(group, text, x, y, z, width, angle = 0, bg = '#213e3a', fg = '#fff
   group.add(panel)
 }
 
-function plaza(group, box, put) {
-  const stone = '#c6c1af',
-    pave = '#8b918e',
-    white = '#e1ddc6'
-  // Planted islands leave every forecourt bay and the cross-street open.
-  for (const { x, z } of plazaTrees) {
-    put('planter', stone, x, 0.085, z, 2.52, 0.17, 2.52)
-    put('planter', '#798846', x, 0.175, z, 2.31, 0.1, 2.31)
-    for (let j = 0; j < 7; j++) {
-      const a = (2 * PI * j) / 7,
-        dx = sin(a),
-        dz = cos(a)
-      const k = 0.3 + noise(x, z, j) * 0.4
-      put(
-        'stone',
-        j % 3 ? '#5c7935' : '#82933a',
-        x + dx * 1.76,
-        0.24 + k * 0.22,
-        z + dz * 1.76,
-        k,
-        k * 0.73,
-        k * 0.77,
-        a,
-        k
-      )
-      put(
-        'cone',
-        j % 2 ? '#b4b55c' : '#798344',
-        x + dx * 1.3,
-        0.52,
-        z + dz * 1.3,
-        0.2,
-        0.77,
-        0.24,
-        a,
-        0.33
-      )
-    }
-    // Fallen leaves collect in arcs near the raised kerb.
-    for (let i = 0; i < 22; i++) {
-      const a = noise(x, z, i) * PI * 2,
-        r = 2.61 + noise(x + 4, z, i) ** 2 * 1.45
-      put(
-        'leaf',
-        leaf[i % leaf.length],
-        x + r * sin(a),
-        0.019 + i * 0.00032,
-        z + r * cos(a),
-        0.091,
-        0.011,
-        0.064,
-        a
-      )
-    }
-    if (z === -31) continue
-    const dir = z > 0 ? 1 : -1
-    // Street lamps with amber safety sleeves and paired fixture arms.
-    box(metal, x, 3.8, z - dir * 3.1, 0.14, 7.6, 0.14)
-    box(metal, x, 0.49, z - dir * 3.1, 0.32, 0.98, 0.32)
-    box(accent, x, 0.98, z - dir * 3.1, 0.33, 0.13, 0.33)
-    for (const d of [-1, 1]) {
-      box(metal, x + d * 0.8, 7.5, z - dir * 3.1, 1.74, 0.11, 0.14, 0, 0, d * 0.25)
-      box(metal, x + d * 1.9, 7.7, z - dir * 3.1, 1.04, 0.18, 0.44)
-      box('#fff7d2', x + d * 1.9, 7.59, z - dir * 3.1, 1, 0.08, 0.42)
-    }
-    // Timber benches and litter bins along shaded sidewalk.
-    const bz = z + dir * 3.09
-    for (const d of [-1, 1]) {
-      box(metal, x + 0.89 * d, 0.27, bz, 0.12, 0.54, 0.56)
-      box(metal, x + 0.89 * d, 0.72, bz - dir * 0.28, 0.1, 0.76, 0.1)
-    }
-    for (let j = 0; j < 4; j++) box('#b97840', x, 0.54, bz + dir * (j - 1.5) * 0.16, 2.31, 0.077, 0.14)
-    for (let j = 0; j < 3; j++) box('#ae6037', x, 0.73 + j * 0.16, bz - dir * 0.245, 2.31, 0.14, 0.08)
-    put('planter', metal, x - 1.67, 0.43, bz, 0.31, 0.86, 0.31)
-    put('planter', '#8a999d', x - 1.67, 0.86, bz, 0.33, 0.12, 0.33)
-    // Concrete islands have individual paving stones and a low raised curb.
-    for (const d of [-1, 1])
-      for (let j = 0; j < 7; j++) {
-        box(pave, x + d * 2.85, 0.042, z + (j - 3) * 1.25, 1.12, 0.084, 1.225)
-        box(stone, x + d * 3.47, 0.07, z + (j - 3) * 1.25, 0.18, 0.14, 1.228)
-      }
-    for (const d of [-1, 1]) {
-      box(pave, x, 0.046, z + d * 3.32, 4.59, 0.092, 2.1)
-      box(stone, x, 0.074, z + d * 4.38, 7.1, 0.15, 0.18)
-    }
+// Preserve each 512 x 100 sign while sharing one texture and one plane.
+function signAtlas(group, signs) {
+  const canvas = document.createElement('canvas')
+  const columns = 4
+  canvas.width = columns * 512
+  canvas.height = Math.ceil(signs.length / columns) * 112
+  const ctx = canvas.getContext('2d')
+  const plane = new T.PlaneGeometry()
+  const offset = new T.InstancedBufferAttribute(new Float32Array(signs.length * 2), 2)
+  plane.setAttribute('signOffset', offset)
+  const cells = signs.map(({ region, text, x, y, z, width, angle, bg, fg }, i) => {
+    const left = (i % columns) * 512
+    const top = floor(i / columns) * 112 + 6
+    ctx.save()
+    ctx.translate(left, top)
+    ctx.fillStyle = bg
+    ctx.fillRect(0, -6, 512, 112)
+    paintSign(ctx, text, bg, fg)
+    ctx.restore()
+    offset.setXY(i, left / canvas.width, 1 - (top + 100) / canvas.height)
+    const matrix = new T.Matrix4().makeRotationY(angle)
+    matrix.scale(new T.Vector3(width, (width * 100) / 512, 1)).setPosition(x, y, z)
+    return { region, items: [{ matrix }] }
+  })
+  const map = new T.CanvasTexture(canvas)
+  map.colorSpace = T.SRGBColorSpace
+  map.repeat.set(512 / canvas.width, 100 / canvas.height)
+  const material = new T.MeshBasicMaterial({ map })
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader =
+      'attribute vec2 signOffset;\n' +
+      shader.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\nvMapUv += signOffset;')
   }
-  for (const { x, z } of avenueTrees) {
-    for (let i = 0; i < 8; i++) {
-      const a = i * 2.4,
-        r = 0.78 + 1.12 * noise(x, z, i),
-        size = 0.28 + 0.38 * noise(i, x, z)
-      put(
-        'stone',
-        i % 3 ? '#667e43' : '#998938',
-        x + sin(a) * r,
-        0.16,
-        z + cos(a) * r,
-        size,
-        0.72 * size,
-        0.84 * size,
-        a
-      )
-    }
-  }
-  for (const dir of [-1, 1]) {
-    for (let i = 0; i < 34; i++) box('#b0a38b', dir * (6.74 + i * 1.39), 0.035, 52.4, 1.36, 0.072, 2.4)
-    for (const z of [54.6, -54.6]) box('#b1b2a1', dir * 30, 0.066, z, 48, 0.139, 0.24)
-  }
-  // Road paint follows the same sixty-metre grid as the driving surface.
-  for (const axis of [0, 1])
-    for (const lane of [-120, -60, 0, 60, 120]) {
-      const stripe = (c, along, across, length, width) =>
-        box(
-          c,
-          axis ? lane + across : along,
-          0.011,
-          axis ? along : lane + across,
-          axis ? width : length,
-          0.013,
-          axis ? length : width
-        )
-      for (const mid of [-90, -30, 30, 90]) {
-        if (!axis && lane === 0) continue
-        if (axis && abs(lane) < 100 && abs(mid) < 60) continue
-        for (const d of [-1, 1]) {
-          stripe('#c9c6ae', mid, d * 4.38, 44, 0.093)
-          for (let j = -4; j <= 4; j++) stripe('#dfdcca', mid + d * 22.2, j * 0.927, 2.38, 0.47)
-          stripe('#d9d4bf', mid + d * 20.31, 2.21 * d, 0.24, 4.24)
-        }
-        for (let j = -3; j <= 3; j++) stripe('#dfcf96', mid + j * 5.96, 0, 2.87, 0.121)
-      }
-    }
-  // Zebra crossings and double amber lines separate the service court and avenue.
-  for (const d of [-1, 1]) {
-    for (let j = -5; j <= 5; j++) box(white, j * 0.86, 0.008, d * 8.6, 0.48, 0.015, 2.75)
-    for (let j = -5; j <= 5; j++) box(white, d * 8.6, 0.008, j * 0.86, 2.75, 0.015, 0.48)
-    for (const z of [-0.16, 0.16]) box('#e9b957', d * 44, 0.008, z, 64, 0.014, 0.1)
-    for (const z of [-5.1, 5.1]) box(white, d * 44, 0.008, z, 68, 0.014, 0.12)
-  }
-  for (let x = -54; x <= 72; x += 18) {
-    for (const d of [-1, 1]) {
-      const z = d * 15
-      box(white, x, 0.008, z, 0.36, 0.016, 3.8)
-      for (const dir of [-1, 1]) box(white, x + dir * 0.54, 0.008, z - 1.44, 0.32, 0.016, 2, dir * 0.61)
-      if (x === 0) continue
-      for (const sign of [-1, 1]) box(white, x + sign * 4.2, 0.008, z, 0.1, 0.016, 6)
-    }
-  }
-  for (const d of [-1, 1]) {
-    box(metal, d * 6.92, 4.76, 13.9, 4.25, 0.12, 0.17)
-    box(metal, d * 5.55, 4.76, 13.9, 5.13, 1.08, 0.14)
-  }
-  sign(group, '↑   JAVOROVÝ VRCH   1,1 km', -5.55, 4.76, 14.02, 5, 0, '#1c5b4b')
-  sign(group, '↑   ČERPACIA STANICA', 5.55, 4.76, 14.02, 5, 0, '#2c577d')
-}
-// Service avenue: keep the northbound approach and all eight workshop lanes clear.
-function streetLife(group, box, put) {
-  for (const { x, z, kind } of streetProps) {
-    const red = '#bb4635',
-      cream = '#fff0c8',
-      green = '#16524b',
-      wood = '#995839'
-    const b = (c, dx, y, dz, w, h, d) => box(c, x + dx, y, z + dz, w, h, d)
-    const pole = (c, dx, y, dz, r, h) => put('planter', c, x + dx, y, z + dz, r, h, r)
-    if (kind === 'hydrant') {
-      pole(red, 0, 0.54, 0, 0.164, 0.77)
-      pole(metal, 0, 0.23, 0, 0.218, 0.14)
-      pole(cream, 0, 0.77, 0, 0.177, 0.09)
-      put('stone', red, x, 0.925, z, 0.178, 0.13, 0.178)
-      b(red, 0, 0.61, 0, 0.56, 0.165, 0.16)
-      for (const d of [-1, 1]) b(metal, 0.27 * d, 0.61, 0, 0.067, 0.21, 0.21)
-    } else if (kind === 'stop') {
-      b('#7c9094', 0, 0.085, 0, 6, 0.17, 2.52)
-      for (const d of [-1, 1]) {
-        b(green, d * 2.52, 1.52, -0.72, 0.112, 2.9, 0.13)
-        b(metal, d * 1.35, 0.39, 0, 0.14, 0.56, 0.42)
-      }
-      b('#62838a', 0, 1.54, -0.74, 5, 2.41, 0.07)
-      b(wood, 0, 0.649, 0, 3.8, 0.14, 0.55)
-      b(wood, 0, 0.991, -0.27, 3.8, 0.52, 0.082)
-      b(green, 0, 2.97, 0, 5.75, 0.26, 2.38)
-      b(accent, 0, 2.86, 1.19, 5.76, 0.082, 0.043)
-      b(cream, 1.93, 1.79, -0.67, 0.8, 1.29, 0.033)
-      for (let j = 0; j < 7; j++) b(green, 1.93, 2.26 - j * 0.14, -0.64, 0.62, 0.045, 0.02)
-      sign(group, 'BUS   /   PODHORIE', x, 3.04, z + 1.23, 3.26, 0, green)
-    } else if (kind === 'cafe') {
-      b(green, 0, 1.52, 0, 5.16, 3.04, 3.04)
-      b(wood, 0, 1.12, 1.76, 4.93, 0.137, 0.61)
-      b(metal, 0, 1.859, 1.536, 4.51, 1.336, 0.07)
-      for (let i = -5; i <= 5; i++) {
-        box(i % 2 ? red : cream, x + i * 0.46, 2.66, z + 1.98, 0.461, 0.089, 1.19, 0, 0.23)
-        b(i % 2 ? red : cream, i * 0.46, 2.41, 2.54, 0.461, 0.24, 0.08)
-      }
-      for (let i = 0; i < 5; i++) {
-        pole(cream, -1.69 + i * 0.24, 1.305, 1.78, 0.084, 0.22)
-        pole(red, -1.69 + i * 0.24, 1.327, 1.78, 0.087, 0.086)
-      }
-      b(cream, 1.06, 1.49, 1.71, 1.18, 0.61, 0.41)
-      b(red, 1.06, 1.54, 1.94, 0.97, 0.16, 0.056)
-      b(metal, 0, 3.06, 0, 5.54, 0.189, 3.38)
-      sign(group, 'KÁVA   /   4×4', x, 3.39, z + 1.45, 3.75, 0, red, cream)
-    } else {
-      pole(metal, 0, 1.4, 0, 0.05, 2.8)
-      pole(wood, 0, 0.976, 0, 0.8, 0.087)
-      put('cone', red, x, 2.74, z, 1.76, 0.68, 1.76)
-      pole(cream, 0, 2.4, 0, 1.678, 0.12)
-      for (const d of [-1, 1]) {
-        pole(metal, d * 1.11, 0.34, 0, 0.094, 0.68)
-        pole(green, d * 1.11, 0.66, 0, 0.34, 0.1)
-      }
-    }
-  }
-  for (const x of [-7, 7])
-    for (const z of [-7, 7]) {
-      const dir = Math.sign(z)
-      box(metal, x, 1.89, z, 0.125, 3.78, 0.125)
-      box(metal, x, 3.27, z, 0.426, 1.21, 0.38)
-      for (let i = 0; i < 3; i++)
-        put(
-          'stone',
-          i === 2 ? '#4ed69a' : '#472e2c',
-          x,
-          3.6 - i * 0.335,
-          z + dir * 0.193,
-          0.13,
-          0.13,
-          0.052
-        )
-      box('#ded4b8', x, 0.715, z, 0.137, 0.38, 0.137)
-    }
+  return staticInstances(group, plane, material, cells, false)
 }
 
-function town(software) {
-  const group = new T.Group(),
-    { box, put, finish } = batch(group)
-  plaza(group, box, put)
-  streetLife(group, box, put)
-  // Keep the solid shells and window bands. Cull small facade trim by block.
-  const blocks = new Map()
-  for (const { x, z, h } of buildings) {
-    const bx = floor(x / 60) * 60 + 30,
-      bz = floor(z / 60) * 60 + 30,
-      key = bx + ',' + bz
-    if (!blocks.has(key)) {
-      const trim = new T.Group()
+// A parked model never articulates. Bake its wheels and body once per material,
+// then share the result across all parking spaces, including different paint colours.
+function parkedFleet(group, parked, cullers) {
+  const contacts = parked.map((space) => ({ region: space, items: [{ matrix: space.matrix }] }))
+  cullers.push(staticInstances(group, contactPlane, contactMaterial(true), contacts, false))
+  const parts = Object.fromEntries(basic.map((key) => [key, 1]))
+  for (const model of new Set(parked.map((space) => space.model))) {
+    const prototype = makeCar({ model, parts, paint: '#ffffff' })
+    prototype.updateMatrixWorld(true)
+    const batches = new Map()
+    prototype.traverseVisible((mesh) => {
+      if (!mesh.isMesh) return
+      if (!batches.has(mesh.name)) batches.set(mesh.name, { material: mesh.material, pieces: [] })
+      batches.get(mesh.name).pieces.push(bakedGeometry(mesh))
+    })
+    const spaces = parked.filter((space) => space.model === model)
+    for (const [name, { material, pieces }] of batches) {
+      const geometry = mergeGeometries(pieces)
+      const cells = spaces.map((space) => ({
+        region: space,
+        items: [{ matrix: space.matrix, color: name === 'paint' ? space.paint : null }],
+      }))
+      cullers.push(staticInstances(group, geometry, material, cells, false))
+    }
+  }
+}
+
+// A row can span several terrain cells. Cull each crown and trunk separately,
+// with just two instanced draws for each of the two detail levels.
+function streetTrees(group, models, cullers, software) {
+  const trees = townTrees.map(({ x, z, scale }) => {
+    const yaw = noise(floor(x), floor(z), 8) * 6
+    const matrix = new T.Matrix4()
+      .makeRotationY(yaw)
+      .scale(new T.Vector3(scale, scale * (0.93 + 0.14 * noise(x, z, 31)), scale))
+      .setPosition(x, height(x, z), z)
+    const color = foliage[floor(noise(x, z, 11) * foliage.length)]
+    return { x, z, matrix, color, near: {}, far: {} }
+  })
+  for (const [level, prefix] of [
+    ['near', ''],
+    ['far', 'Distant'],
+  ]) {
+    for (const part of ['Trunk', 'Crown']) {
+      const { geometry, material } = models[prefix + part]
+      const cells = trees.map((t) => ({
+        region: t[level],
+        items: [{ matrix: t.matrix, color: part === 'Crown' ? t.color : null }],
+      }))
+      cullers.push(staticInstances(group, geometry, material, cells, false))
+    }
+  }
+  const near = (software ? 25 : 48) ** 2,
+    far = (software ? 195 : 440) ** 2
+  return (x, z) => {
+    for (const t of trees) {
+      const d = (t.x - x) ** 2 + (t.z - z) ** 2
+      t.near.visible = d < near
+      t.far.visible = d >= near && d < far
+    }
+  }
+}
+
+function town(software, addLight, models) {
+  const signs = []
+  function sign(region, text, x, y, z, width, angle = 0, bg = '#213e3a', fg) {
+    signs.push({ region, text, x, y, z, width, angle, bg, fg })
+  }
+  const materials={...buildingMaterials(),...villageMaterials()}
+  const cullers = []
+  const batches = new Map()
+  const village = {
+    add(key, geometry, material, cast, cells) {
+      const id = key + ':' + cast
+      if (!batches.has(id)) batches.set(id, { geometry, material, cast, cells: [] })
+      batches.get(id).cells.push(...cells.values())
+    },
+  }
+  const group=new T.Group()
+  const base=batch(group,{materials,village,models})
+  const districts=new Map()
+  function detailAt(x,z){
+    const i=Math.floor(x/32),j=Math.floor(z/32),k=i*100+j
+    if(!districts.has(k)){
+      const trim=new T.Group()
       group.add(trim)
-      blocks.set(key, { trim, bx, bz, ...batch(trim, false) })
+      districts.set(k,{trim,x:(i+.5)*32,z:(j+.5)*32,...batch(trim,{materials,village})})
     }
-    const detail = blocks.get(key).box
-    const seed = noise(z, x),
-      c = cladding[floor(seed * cladding.length)]
-    box(c, x, h / 2, z, 17, h, 17)
-    box(metal, x, h, z, 17.7, 0.45, 17.7)
-    const oldTown = seed < 0.52,
-      brick = seed > 0.79
-    const canopy = ['#23655e', '#984631', '#bd7e32', '#2c5361'][floor(noise(x, z, 38) * 4)]
-    const facing = abs(x) > abs(z) ? (x < 0 ? 1 : 3) : z < 0 ? 0 : 2
-    if (oldTown) {
-      const tile = seed < 0.25 ? '#84402e' : '#42515c'
-      put('hipRoof', tile, x, h + 0.19, z, 9.13, 3.8, 9.13, (facing * PI) / 2)
-      box('#795343', x + 3.75, h + 2, z - 3.1, 0.92, 3.99, 1.05)
-      box(metal, x + 3.75, h + 4.05, z - 3.1, 1.14, 0.21, 1.29)
-    } else {
-      box('#737d7a', x + 2, h + 0.85, z + 2, 6, 1.55, 3)
-      detail(metal, x + 2, h + 0.88, z + 3.55, 5.51, 1.07, 0.15)
-      for (let j = 0; j < 4; j++)
-        detail('#cccbc1', x + 2, h + 0.5 + j * 0.24, z + 3.67, 5.46, 0.06, 0.12)
-      detail(metal, x - 5, h + 1.86, z + 3, 0.084, 3.75, 0.084)
-      detail(metal, x - 5, h + 3.43, z + 3, 1.9, 0.082, 0.082)
-    }
-
-    box('#a2a19a', x, 0.13, z, 20, 0.26, 20)
-    for (let i = -9; i <= 9; i += 1.5) {
-      for (const d of [-1, 1]) {
-        detail('#817f75', x + i, 0.263, z + d * 9.23, 0.023, 0.009, 1.42)
-        detail('#817f75', x + d * 9.23, 0.263, z + i, 1.42, 0.009, 0.023)
-      }
-    }
-    box('#d7d1c5', x, h - 0.4, z, 17.4, 0.33, 17.4)
-    for (const d of [-1, 1]) {
-      box('#e9dcc5', x + d * 8.38, h / 2, z, 0.36, h, 17.35)
-      box('#c9ccc4', x + d * 9.94, 0.165, z, 0.17, 0.33, 20)
-      box('#c9ccc4', x, 0.165, z + d * 9.94, 20, 0.33, 0.17)
-    }
-    for (let k = 0; k < 4; k++) {
-      const a = (PI * k) / 2,
-        s = sin(a),
-        f = cos(a)
-      const facade = (col, dx, dy, dz, w, H, d, draw = detail) =>
-        draw(col, x + s * dz + f * dx, dy, z + f * dz - s * dx, w, H, d, a)
-      const street = k === facing
-      const stone = brick ? '#d5b997' : '#e0d9c7'
-      facade('#364852', 0, 1.7, 8.52, 16.3, 2.95, 0.15, box)
-      facade(canopy, 0, 3.23, 9, 16.2, 0.35, 1.35, box)
-      facade(stone, 0, 3.54, 8.61, 17.34, 0.14, 0.29)
-      for (const side of [-1, 1]) {
-        facade(metal, side * 7.9, h / 2, 8.604, 0.112, h, 0.126)
-        facade(stone, side * 1.04, 1.66, 8.681, 0.27, 2.83, 0.24)
-        facade('#668897', side * 0.452, 1.59, 8.647, 0.836, 2.56, 0.083)
-        facade('#e0b364', side * 0.162, 1.51, 8.725, 0.044, 0.56, 0.056)
-        facade('#aaa293', side * 4.54, 0.451, 8.63, 6.83, 0.391, 0.29)
-        for (let bay = 0; bay < 3; bay++) {
-          const dx = side * (2.27 + bay * 2.262)
-          const light = noise(x + side * bay, z, k) > 0.7
-          facade(light ? '#c28755' : '#55727b', dx, 1.77, 8.61, 2.105, 2.23, 0.092)
-          facade(light ? '#ffde9e' : '#9ab6b3', dx, 2.61, 8.67, 2.1, 0.44, 0.035)
-          facade(metal, dx, 2.35, 8.69, 2.13, 0.09, 0.04)
-          if (street) {
-            facade('#6d4c3b', dx, 0.992, 8.71, 2, 0.162, 0.13)
-            for (let j = -1; j < 2; j++)
-              facade(
-                j === 1 ? canopy : '#e5bf85',
-                dx + j * 0.51,
-                1.22,
-                8.705,
-                0.32,
-                0.4 + noise(x + j, z) * 0.37,
-                0.078
-              )
-          }
-        }
-      }
-      if (street) {
-        const name = [
-          'PEKÁREŇ',
-          'ATELIÉR',
-          'HORSKÝ HOTEL',
-          'CYKLO',
-          'POTRAVINY',
-          'LEKÁREŇ',
-          'BISTRO',
-          'KNIHY',
-        ][floor(noise(x, z, 2) * 8)]
-        sign(blocks.get(key).trim, name, x + s * 9.706, 3.18, z + f * 9.706, 4.35, a, canopy, '#fff2d6')
-        for (let i = -6; i <= 6; i++)
-          facade(i % 2 ? canopy : '#efe1be', i * 1.14, 2.92, 9.59, 1.14, 0.265, 0.132)
-      }
-      for (let y = 5.5; y < h - 0.8; y += 3.25) {
-        facade(oldTown ? '#746e61' : '#344855', 0, y, 8.521, 15.09, 2, 0.106, box)
-        if (!oldTown) facade(brick ? '#704832' : stone, 0, y - 1.11, 8.58, 16.76, 0.18, 0.23, box)
-        for (let u = -6; u < 8; u += 3) {
-          const lit = noise(x + u, z + y, k)
-          const w = oldTown ? 1.66 : 2.55
-          facade(metal, u, y, 8.604, w + 0.17, 2.11, 0.125)
-          facade(lit > 0.83 ? '#e7b577' : '#526e7b', u, y, 8.68, w, 1.91, 0.068)
-          facade(lit > 0.83 ? '#ffe4a7' : '#86a3ac', u, y + 0.514, 8.72, w, 0.84, 0.025)
-          facade(stone, u, y, 8.753, 0.069, 2, 0.076)
-          facade(stone, u, y - 1.068, 8.746, w + 0.31, 0.126, 0.37)
-          if (lit < 0.38) facade('#d7c6a9', u, y + 0.74, 8.769, w, 0.431, 0.031)
-          if ((street || k === (facing + 1) % 4) && abs(u) === 3 && h > 9) {
-            facade(stone, u, y - 1.18, 9, 2.75, 0.19, 1.27)
-            facade(metal, u, y - 0.26, 9.564, 2.73, 0.072, 0.089)
-            for (let i = -4; i <= 4; i++)
-              facade(metal, u + 0.327 * i, y - 0.683, 9.575, 0.045, 0.838, 0.042)
-            for (const d of [-1, 1]) facade(metal, u + d * 1.32, y - 0.26, 9.1, 0.082, 0.084, 0.96)
-            if (lit > 0.27) {
-              facade('#934c31', u, y - 0.384, 9.71, 1.47, 0.292, 0.291)
-              for (let i = -2; i <= 2; i++)
-                blocks
-                  .get(key)
-                  .put(
-                    'stone',
-                    i % 2 ? '#8b9b48' : '#5f773e',
-                    x + s * 9.71 + f * (u + i * 0.29),
-                    y - 0.15,
-                    z + f * 9.71 - s * (u + i * 0.29),
-                    0.234,
-                    0.23,
-                    0.222
-                  )
-            }
-          }
-        }
-      }
-    }
+    return districts.get(k)
   }
-  for (const block of blocks.values()) block.finish()
-  const districts = Array.from(blocks.values(), ({ trim, bx, bz }) => ({ trim, bx, bz }))
-  group.userData.detail = (x, z) => {
-    for (const { trim, bx, bz } of districts)
-      trim.visible = (bx - x) ** 2 + (bz - z) ** 2 < (software ? 73 : 105) ** 2
+  const detail={
+    box:(color,x,y,z,...args)=>detailAt(x,z).box(color,x,y,z,...args),
+    put:(shape,color,x,y,z,...args)=>detailAt(x,z).put(shape,color,x,y,z,...args),
   }
-  for (const { x, z } of pumps) {
-    for (const d of [-1, 1]) {
-      box('#e9e3cb', x + 4.5 * d, 2.3, z, 0.6, 4.6, 0.6)
-      box(metal, x + 3.75 * d, 0.18, z, 2.3, 0.36, 5)
-      box('#ce3823', x + 3.4 * d, 1.25, z, 1.2, 2.1, 1.2)
-      box('#eee5db', x + 3.4 * d, 1.75, z, 1.25, 1.17, 1.24)
-      box(metal, x + 3.4 * d, 1.82, z + 0.63, 0.88, 0.47, 0.1)
-      box(accent, x + 3.4 * d, 1.35, z + 0.63, 0.8, 0.2, 0.1)
-    }
-    box('#eae8d8', x, 4.65, z, 13, 0.44, 9)
-    box('#cf351d', x, 5.08, z, 13.2, 0.64, 9.2)
-    box(accent, x, 5.5, z, 13.25, 0.2, 9.25)
-    sign(group, 'FUEL   /   95', x, 5.08, z + 4.62, 5.2, 0, '#bf341b')
-    box(metal, x + 7.5, 4, z, 0.38, 8, 0.38)
-    sign(group, 'BENZÍN', x + 7.5, 7.8, z + 0.21, 5, 0, '#bd3521')
+  const hearths=buildVillage(group,base,detail,(...args)=>sign(group,...args),addLight)
+  const parked=parkedCars.map(({x,z},i)=>({
+    x,z,visible:true,model:i%2?3:4,
+    matrix:new T.Matrix4().makeRotationY((i%2?1:-1)*PI/2).setPosition(x,0,z),
+    paint:new T.Color(['#57736d','#a33a27','#d6ae6e'][i]),
+  }))
+  parkedFleet(group,parked,cullers)
+  const updateTrees=streetTrees(group,models,cullers,software)
+  base.finish()
+  for (const block of districts.values())block.finish()
+  group.userData.detail=(x,z,view,shadow)=>{
+    const limit=software?65:108
+    for(const space of parked)space.visible=(space.x-x)**2+(space.z-z)**2<limit**2
+    for(const block of districts.values())block.trim.visible=(block.x-x)**2+(block.z-z)**2<limit**2
+    updateTrees(x,z)
+    hearths(x,z)
+    for(const cull of cullers)cull(view,shadow)
   }
-  for (let k = -4; k <= 4; k++)
-    for (const d of [-1, 1]) {
-      const x = k * 27,
-        z = 68 * d
-      box(metal, x, 4, z, 0.14, 8, 0.14)
-      box(metal, x, 8, z - 1.25 * d, 0.18, 0.18, 2.6)
-      box('#ffe3ae', x, 7.9, z - 2.55 * d, 0.46, 0.16, 1.18)
-    }
-  // Water tower and radial exit boards.
-  for (const x of [-84, -78]) for (const z of [-32, -26]) box(metal, x, 9, z, 0.6, 18, 0.6)
-  put('post', '#be4934', -81, 19, -29, 6, 6, 6)
-  put('post', '#e7d8b8', -81, 19, -29, 5.65, 1.5, 5.65)
-  put('cone', metal, -81, 23.2, -29, 5.7, 2.5, 5.7)
-  for (const m of mountains) {
-    const x = m.s * 302 + 8 * m.c,
-      z = -m.c * 302 + 8 * m.s
-    box(metal, x, 1.5, z, 0.2, 3, 0.2)
-    sign(group, m.id + '   ' + m.name + '   ↑', x, 3.4, z, 6, -Math.atan2(m.s, m.c))
-  }
-  finish()
+  cullers.push(signAtlas(group, signs))
+  for (const { geometry, material, cells, cast } of batches.values())
+    cullers.push(staticInstances(group, geometry, material, cells, cast))
+  batches.clear()
   return group
 }
 
@@ -600,9 +316,9 @@ function boardwalk(m, span, fragile) {
   const { start, end, width, u, planks } = span
   const yaw = -Math.atan2(m.s, m.c)
   const xyz = (v, dx, dy) => [
-    m.s * (W.routeRadius + v) + m.c * (u + dx),
+    m.x + m.s * v + m.c * (u + dx),
     m.elevation(v / m.duration) + dy,
-    -m.c * (W.routeRadius + v) + m.s * (u + dx),
+    m.z - m.c * v + m.s * (u + dx),
   ]
   const grade = (m.elevation(end / m.duration) - m.elevation(start / m.duration)) / (end - start)
   const tilt = Math.atan(grade)
@@ -678,12 +394,32 @@ function trail(m, fragile) {
   const group = new T.Group(),
     { box, put, finish } = batch(group)
   const angle = -Math.atan2(m.s, m.c)
+  if (m.id === 6)
+    for (const { x, y, z, r } of temples) {
+      put('structure', '#ad7040', x, y - 6, z, r * 2, 12, r * 2)
+      const sandstone = ['#dea55f', '#db9d56', '#d0995d', '#dbad70', '#e9b46b']
+      for (let i = 0; i < r; i++) {
+        const width = (r - i) * 2
+        const course = sandstone[floor(noise(x, i) * sandstone.length)]
+        put('structure', course, x, y + i * 0.97 + 0.46, z, width, 0.99, width)
+        for (const dir of [-1, 1]) {
+          // Narrow mortar joints and a few darker replacement stones.
+          const v = (noise(i, r, dir) - 0.5) * (width - 2)
+          const tint = i < r - 2 ? '#bb8147' : '#ffc572'
+          box(tint, x + v, y + i * 0.97 + 0.48, z + dir * (width * 0.5 + 0.01), 1.69, 0.89, 0.06)
+          box(tint, x + dir * (width * 0.5 + 0.01), y + i * 0.97 + 0.48, z + v, 0.06, 0.89, 1.81)
+        }
+      }
+      put('structure', '#ffca72', x, y + r * 0.97 + 0.22, z, 2.24, 0.5, 2.24)
+    }
   for (const span of m.bridges) group.add(boardwalk(m, span, fragile))
   for (const [point, text] of [
     [m, 'ŠTART   /   ' + m.id],
     [m.path.at(-1), m.name],
   ]) {
-    const { x, z } = point,
+    if ((point === m && m.lo !== 0) || (point !== m && m.hi !== m.duration)) continue
+    const { x } = point,
+      z = point === m ? point.z : point.z - 3.5,
       y = height(x, z)
     for (const d of [-1, 1]) {
       box(metal, x + d * m.c * 5, y + 2, z + d * m.s * 5, 0.25, 6, 0.25, angle)
@@ -692,17 +428,20 @@ function trail(m, fragile) {
     box(metal, x, y + 5, z, 10.5, 1.55, 0.4, angle)
     sign(group, text, x - 0.24 * m.s, y + 5, z + 0.24 * m.c, 7.5, angle, '#252e32', accent)
   }
-  const hut = huts[m.id - 1],
-    y = height(hut.x, hut.z)
-  const wall = (col, x, h, z, w, t, d, a = 0) => box(col, hut.x + x, y + h, hut.z + z, w, t, d, 0, a)
-  wall('#886042', 0, 1.5, -3, 8, 4, 0.28)
-  for (const d of [-1, 1]) {
-    wall('#876044', d * 3.86, 1.5, 0, 0.28, 4, 6)
-    wall('#996a46', d * 2.7, 1.5, 3, 2.6, 4, 0.28)
-    wall('#334a4c', 0, 4, d * 1.72, 9, 0.35, 4.2, d * 0.48)
-    wall('#abcacd', d * 2.66, 1.95, 3.16, 1.4, 1, 0.1)
+  if (m.lo === 0) {
+    const hut = huts[m.id - 1],
+      y = height(hut.x, hut.z)
+    const wall = (col, x, h, z, w, t, d, a = 0) =>
+      put('structure', col, hut.x + x, y + h, hut.z + z, w, t, d, 0, a)
+    wall('#886042', 0, 1.5, -3, 8, 4, 0.28)
+    for (const d of [-1, 1]) {
+      wall('#876044', d * 3.86, 1.5, 0, 0.28, 4, 6)
+      wall('#996a46', d * 2.7, 1.5, 3, 2.6, 4, 0.28)
+      wall('#334a4c', 0, 4, d * 1.72, 9, 0.35, 4.2, d * 0.48)
+      wall('#abcacd', d * 2.66, 1.95, 3.16, 1.4, 1, 0.1)
+    }
+    sign(group, 'ÚTULŇA', hut.x, y + 3, hut.z + 3.18, 2.9)
   }
-  sign(group, 'ÚTULŇA', hut.x, y + 3, hut.z + 3.18, 2.9)
   const zone = forbiddenZones[m.id - 1]
   let restricted = false
   for (let i = 2; i < m.path.length - 1; i += 2) {
@@ -714,6 +453,7 @@ function trail(m, fragile) {
       z = p.z - ((q.x - p.x) / len) * (m.width * 0.5 + 0.58) * d,
       h = height(x, z)
     if (bridgeAt(p.x, p.z)) continue
+    if (m.id === 12 && i % 12) continue
     box('#fcf4cd', x, h + 0.45, z, 0.17, 1.3, 0.17)
     const inside = hypot(p.x - zone.x, p.z - zone.z) < zone.r
     if (inside !== restricted) {
@@ -750,11 +490,11 @@ function trail(m, fragile) {
     for (let i = 1; i < m.duration - 5; i += 2) {
       const t = i / m.duration
       const u = m.offset(t),
-        v = -W.routeRadius - i
+        v = m.z - i
       const slope = (m.offset((i + 1) / m.duration) - m.offset((i - 1) / m.duration)) * 0.5
       for (const dir of [-1, 1]) {
         const seed = noise(i, dir)
-        const x = u + dir * (m.width * 0.49 + seed * 0.8) * hypot(1, slope),
+        const x = m.x + u + dir * (m.width * 0.49 + seed * 0.8) * hypot(1, slope),
           z = v + seed
         const y = height(x, z)
         put(
@@ -768,7 +508,7 @@ function trail(m, fragile) {
           0.18 + seed * 0.25,
           seed * 6
         )
-        const lx = u + dir * (m.width * 0.5 - noise(dir, i) * 1.6)
+        const lx = m.x + u + dir * (m.width * 0.5 - noise(dir, i) * 1.6)
         put(
           'stone',
           leaf[floor(seed * leaf.length)],
@@ -819,22 +559,31 @@ function trail(m, fragile) {
         put('stone', stone, x, height(x, z) + 0.02, z, k * 1.5, k * 0.83, k, noise(i, j) * 6)
       }
     }
-    for (const dir of [-1, 1]) {
-      // Survey poles, a summit cairn and a distinctive skyline at the last pass.
-      put('post', metal, ...pos(dir * 4.5, 2.1, 5), 0.09, 4.4, 0.09)
-      for (let k = 0; k < 3; k++)
-        box(
-          k === 1 ? '#ff9b31' : '#ffce72',
-          ...pos(dir * (4.5 + 0.25 + k * 0.45), 4.04 - 0.08 * k, 5),
-          0.47,
-          0.74,
-          0.03,
-          angle + 0.16 * k
-        )
-      for (let k = 0; k < 5; k++)
-        put('stone', stone, ...pos(dir * 4.5, 0.24 + k * 0.37, 5), 1 - 0.13 * k, 0.34, 0.82 - 0.1 * k, k)
-    }
-    if (m.id === 12) {
+    if (m.hi === m.duration)
+      for (const dir of [-1, 1]) {
+        // Survey poles, a summit cairn and a distinctive skyline at the last pass.
+        put('post', metal, ...pos(dir * 4.5, 2.1, 5), 0.09, 4.4, 0.09)
+        for (let k = 0; k < 3; k++)
+          box(
+            k === 1 ? '#ff9b31' : '#ffce72',
+            ...pos(dir * (4.5 + 0.25 + k * 0.45), 4.04 - 0.08 * k, 5),
+            0.47,
+            0.74,
+            0.03,
+            angle + 0.16 * k
+          )
+        for (let k = 0; k < 5; k++)
+          put(
+            'stone',
+            stone,
+            ...pos(dir * 4.5, 0.24 + k * 0.37, 5),
+            1 - 0.13 * k,
+            0.34,
+            0.82 - 0.1 * k,
+            k
+          )
+      }
+    if (m.id === 12 && m.hi === m.duration) {
       for (let i = 0; i < 13; i++) {
         const a = (PI * i) / 12
         box(
@@ -848,7 +597,7 @@ function trail(m, fragile) {
           a + PI * 0.5
         )
       }
-      sign(group, 'K O R U N A   /   XII', ...pos(0, 6.45, 8.5), 7.8, angle, '#483025', '#ffcd57')
+      sign(group, 'WHITE CROWN   /   XII', ...pos(0, 6.45, 8.5), 7.8, angle, '#483025', '#ffcd57')
     }
   }
   if (m.id === 3) {
@@ -864,8 +613,8 @@ function ford(group, put, m, t) {
   const geo = new T.PlaneGeometry(1, 1, 44, 18),
     pos = geo.attributes.position
   const colors = new Float32Array(pos.count * 3)
-  const xx = m.s * (W.routeRadius + t * m.duration) + m.c * m.offset(t)
-  const zz = -m.c * (W.routeRadius + t * m.duration) + m.s * m.offset(t)
+  const xx = m.x + m.s * t * m.duration + m.c * m.offset(t)
+  const zz = m.z - m.c * t * m.duration + m.s * m.offset(t)
   for (let i = 0; i < pos.count; i++) {
     const k = pos.getX(i) * 2,
       w = pos.getY(i) * 2
@@ -917,37 +666,37 @@ function groundMaterial() {
   g.putImageData(img, 0, 0)
   const map = new T.CanvasTexture(c)
   map.wrapS = map.wrapT = T.RepeatWrapping
-  const material = new T.MeshStandardMaterial({ vertexColors: true, map })
+  const material = new T.MeshStandardMaterial({ vertexColors: true, map, roughness: 0.91 })
   material.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <map_fragment>',
+      '#include <color_fragment>',
       `
-   #include <map_fragment>
+   #include <color_fragment>
    vec2 p=vMapUv*9.;
    vec3 grit=texture2D(map,p*.57).rgb;
    diffuseColor.rgb*=mix(vec3(1.),grit+.18,1.-smoothstep(8.,30.,length(vViewPosition)));
    float r=length(p);
-   float a=atan(p.x,-p.y);
-   float route=mod(floor(a*1.9098593+.5)+12.,12.);
-   float d=abs(sin(a-route*.5235988))*r;
-   float s=mod(r,9.);
-   float ink=0.;
-   if(abs(r-${W.highway}.)<10. && d>7.){
-     ink=abs(abs(r-${W.highway}.)-9.)<.1||abs(r-${W.highway}.)<.16?1.:0.;
-     if(abs(abs(r-${W.highway}.)-4.5)<.09&&mod(a*280.,9.)<4.)ink=1.;
-   }else if(r>160. && r<${W.routeRadius}. && route>=0. && route<${mountains.length}.){
-     ink=(d<.1&&s<4.||abs(d-4.7)<.085)?1.:0.;
-   }else if(max(abs(p.x),abs(p.y))<135.){
-     if(abs(p.x)<83. && p.y>8. && p.y<24.){
-       if(abs(mod(p.x+9.,18.)-9.)<3.8 && abs(p.y-22.)<.08)ink=1.;
-       if(abs(mod(p.x+9.,18.)-9.)>8.2&&mod(p.y+p.x,1.)<.24)ink=.85;
-     }
-     if(abs(p.x)<6.5&&p.y>-44.&&p.y<-32.&&abs(abs(p.x)-2.5)<.065)ink=.9;
-     vec2 grid=abs(mod(p+30.,60.)-30.);
-     if(abs(p.y)>44.&&max(grid.x,grid.y)>7.&&min(grid.x,grid.y)<.105&&mod(p.x+p.y,7.)<3.)ink=1.;
-     if(abs(p.x)<82.&&p.y>9.&&p.y<23.&&abs(mod(p.x+9.,18.))<.14)ink=1.;
+   float aa=clamp(length(fwidth(p))*.42,.009,.24);
+   float grain=grit.r-.76;
+   float mottling=texture2D(map,p*.033).r-.76;
+   float gravel=texture2D(map,p*.21).r-.76;
+   if(r < 300.) {
+     float edge=1000.;
+     ${laneShader}
+     float irregular=edge+grain*.25+mottling*.87+gravel*.34;
+     float shoulder=1.-smoothstep(.06,1.35,irregular+gravel*.51);
+     vec3 dust=vec3(.39,.285,.157)*(.92+gravel*.84+grain*.6);
+     diffuseColor.rgb=mix(diffuseColor.rgb,dust,shoulder*.81);
+     float tracks=1.-smoothstep(.19,.62,abs(-edge-2.48));
+     float stones=smoothstep(.84,.95,grit.r)*.14;
+     float mainStreet=1.-smoothstep(3.47,5.25,min(abs(p.y),max(abs(p.x),p.y)));
+     float seal=mainStreet*(1.-smoothstep(68.,223.,r))*(1.-smoothstep(-1.,.04,irregular));
+     vec3 road=mix(vec3(.337,.264,.17),vec3(.167,.146,.119),seal);
+     road=road*(1.+grain*1.12+mottling*.81+gravel*.6-.126*tracks)+stones;
+     road=mix(road,dust,.36*smoothstep(-1.28,-.04,irregular));
+     float end=1.-smoothstep(282.,296.,r);
+     diffuseColor.rgb=mix(diffuseColor.rgb,road,(1.-smoothstep(-.16-aa,.18+aa,irregular))*end);
    }
-   diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.85,.78,.62),ink*.85*(1.-smoothstep(42.,105.,length(vViewPosition))));
   `
     )
   }
@@ -956,15 +705,50 @@ function groundMaterial() {
 const palette = {
   grass: '#7e9049',
   mud: '#684530',
-  road: asphalt,
+  // The fragment shader lays the pavement over a continuous grass base.
+  road: '#7e9049',
   trail: '#b29673',
   snow: '#d9e8f7',
   rock: '#756f65',
   bridge: '#a49371',
+  sand: '#d6a467',
+  ice: '#83bfce',
+  water: '#476960',
 }
-function chunk(i, j, lod, material) {
+// A close chase camera can end up inside a canopy. Dither only the intervening
+// foliage and trunks in the near ring, leaving trees ahead of the driver solid.
+function foregroundTrees(models) {
+  const reach = { value: 0 }
+  const canopy = { ...models }
+  for (const key of ['fir', 'post', 'crown', 'blossoms', 'DistantCrown', 'DistantTrunk']) {
+    const original = models[key]?.material ?? matt,
+      mat = original.clone()
+    mat.customProgramCacheKey = () => original.customProgramCacheKey() + '-chase'
+    mat.onBeforeCompile = (shader, renderer) => {
+      original.onBeforeCompile(shader, renderer)
+      shader.uniforms.chaseReach = reach
+      shader.fragmentShader =
+        'uniform float chaseReach;\n' +
+        shader.fragmentShader.replace(
+          '#include <clipping_planes_fragment>',
+          `
+        #include <clipping_planes_fragment>
+        if(vViewPosition.z<chaseReach){
+          float radial=length(vViewPosition.xy);
+          float fade=smoothstep(chaseReach-1.6,chaseReach,vViewPosition.z);
+          fade=max(fade,smoothstep(1.48,2.77,radial));
+          float threshold=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+          if(fade<=threshold) discard;
+        }`
+        )
+    }
+    canopy[key] = { geometry: models[key]?.geometry ?? shapes[key], material: mat }
+  }
+  return { canopy, reach }
+}
+function chunk(i, j, lod, material, models) {
   const group = new T.Group(),
-    { put, finish } = batch(group, lod === 0)
+    { put, finish } = batch(group, { models })
   const count = [64, 32, 8][lod]
   // A recessed border hides T-junctions where neighbouring resolutions differ.
   const spacing = n / count,
@@ -980,24 +764,33 @@ function chunk(i, j, lod, material) {
     const border = ix === 0 || iz === 0 || ix === edge || iz === edge
     const x = i * n + Math.max(0, Math.min(count, ix - 1)) * spacing
     const z = j * n + Math.max(0, Math.min(count, iz - 1)) * spacing
-    const s = surface(x, z),
-      h = height(x, z, false)
+    const field = terrainAt(x, z, false)
+    const { type: s, region, m, a: road, y: h } = field
     position.setXYZ(a, x, h - (border ? 12 : 0), z)
     uv.setXY(a, x / 9, z / 9)
     color.set(palette[s])
-    if (s === 'snow' || s === 'rock' || s === 'trail' || s === 'mud') {
-      const idx = (Math.round((Math.atan2(x, -z) * 6) / PI) + 12) % 12
-      const m = mountains[idx],
-        a = approach(m, x, z)
-      if (a.d < m.width * 0.5) {
-        if (s === 'snow') color.set('#9db1c5')
-        else if (s === 'rock') color.set(idx === 4 ? '#de996b' : '#b8a287')
-        const tread = Math.max(0, 1 - abs(a.d - 0.97) / 0.81)
-        color.multiplyScalar(1 - 0.39 * tread)
-      } else if (s === 'rock' && idx === 4) color.set('#935336')
+    if (s === 'grass') {
+      if (region === 'village') color.set(meadow(x,z)?'#a2a257':'#758941')
+      else if (region === 'blossom') color.set('#989153')
+      else if (region === 'forest') color.set(meadow(x, z) ? '#bd9e52' : '#536c32')
+      else if (region === 'canyon') color.set('#867745')
     }
-    if (s !== 'road')
-      color.multiplyScalar(1 + 0.12 * sin(x * 0.4 + z * 0.3) + 0.15 * cos(z * 0.14) + 0.13 * noise(x, z))
+    if (s === 'rock' && !field.trail)
+      color.set(region === 'canyon' ? '#93593d' : region === 'desert' ? '#ad724d' : '#7a7966')
+    if (field.trail) {
+      if (s === 'snow') color.set('#9db1c5')
+      if (s === 'ice') color.set('#6196ac')
+      if (s === 'rock') color.set(region === 'canyon' ? '#d58f61' : '#b8a287')
+      if (s === 'sand') color.set('#bd813e')
+      if (field.hidden) color.set('#8b814e')
+      const d =
+        m && road.v >= -2 && road.d < m.width * 0.5
+          ? road.d
+          : abs(field.clear + (field.hidden ? 1.86 : 3.18))
+      const tread = Math.max(0, 1 - abs(d - 0.97) / 0.81)
+      color.multiplyScalar(1 - 0.42 * tread)
+    }
+    color.multiplyScalar(1 + 0.12 * sin(x * 0.4 + z * 0.3) + 0.15 * cos(z * 0.14) + 0.13 * noise(x, z))
     color.toArray(colors, 3 * a)
     if (s === 'mud' && !lod && !border) mud.push({ a, x, z, h })
   }
@@ -1016,96 +809,142 @@ function chunk(i, j, lod, material) {
   ground.receiveShadow = true
   group.add(ground)
   for (const p of features(i, j)) {
+    if (planted.has(p)) continue
     const { x, z, scale: k } = p,
       h = height(x, z),
       r = noise(floor(x), floor(z), 8)
+    if (p.snow && h > 265 && r < 0.61) {
+      put(
+        'serac',
+        r < 0.27 ? '#95c9dc' : '#c6e7ea',
+        x,
+        h - 0.6,
+        z,
+        1.15 * k,
+        3.8 * k,
+        1.28 * k,
+        r * 6,
+        0.23
+      )
+      continue
+    }
     if (p.kind === 'rock') {
       put(
         'stone',
-        r < 0.5 ? '#77746c' : '#97958d',
+        p.region === 'desert'
+          ? r < 0.28
+            ? '#a95f35'
+            : r < 0.59
+              ? '#a06c4c'
+              : '#bf895a'
+          : r < 0.5
+            ? '#77746c'
+            : '#97958d',
         x,
         h + 0.35 * k,
         z,
         k * 1.28,
-        k,
+        p.region === 'desert' ? k * (0.54 + 0.7 * r) : k,
         k * 1.12,
         r * 6,
         0.25
       )
       continue
     }
-    const maple = hypot(x, z) < 190 || (z < -990 && abs(x) < 245) || r < 0.1
-    if (!lod)
-      for (let k = 0; k < 4; k++) {
-        const a = k * 1.6 + r * 2,
-          bx = x + 1.5 * sin(a),
-          bz = z + 1.5 * cos(a)
-        if (surface(bx, bz) === 'grass')
-          put(
-            'cone',
-            k % 2 ? '#8c9442' : '#637836',
-            bx,
-            height(bx, bz) + 0.18,
-            bz,
-            0.21,
-            0.56,
-            0.14,
-            a,
-            0.3
-          )
-      }
-    if (lod < 2) put('post', '#63462e', x, h + 1.9 * k, z, k * 0.3, k * 5, k * 0.3)
-    if (maple) {
-      const c = leaf[floor(noise(x, z, 11) * leaf.length)]
-      const urban = hypot(x, z) < 144 || (abs(x) < 36 && abs(z + 1145) < 45)
-      put(urban && !lod ? 'crown' : 'stone', c, x, h + 5 * k, z, k * 2.7, k * 3.1, k * 2.5, r * 6, 0.34)
-      if (!lod) {
-        put(
-          urban ? 'crown' : 'stone',
-          c,
-          x + k * 1.65,
-          h + 4.4 * k,
-          z + 0.3,
-          k * 1.7,
-          k * 1.95,
-          k * 1.95,
-          r * 4
-        )
-        put(
-          urban ? 'crown' : 'stone',
-          c,
-          x - k * 0.8,
-          h + 6.6 * k,
-          z - 0.58 * k,
-          k * 1.7,
-          k * 2,
-          k * 1.65,
-          r * 4
-        )
-        put('post', '#63462e', x + k * 0.66, h + 2.85 * k, z, 0.16 * k, 2.4 * k, 0.16 * k, 0, 0, -0.7)
-      }
+    const flower = p.region === 'blossom'
+    if (!lod && (flower || (!p.snow && r < 0.21))) {
+      const tint = flower ? ['#ff99ad', '#ffc5cd', '#ed83a8', '#ffd2d4'][floor(4 * r)] : '#779937'
+      put('DistantTrunk', 0xffffff, x, h, z, k, k * 0.83, k, r * 6)
+      put(flower ? 'blossoms' : 'DistantCrown', flower ? tint : 0xffffff, x, h, z, k, k * 0.83, k, r * 6)
+      if (flower) put('crown', tint, x, h + 4.99 * k, z, 2.1 * k, 1.55 * k, 2.23 * k, r * 6)
+      continue
+    }
+    if (lod < 2) put('post', '#48352b', x, h + 2.6 * k, z, k * 0.226, k * 6.4, k * 0.226)
+    if (flower || (!p.snow && r < 0.21)) {
+      const pink = ['#ef91a5', '#ffc3c1', '#e66e97', '#f9adb9', '#ffdbd3']
+      const greens = ['#7b9638', '#87a042', '#4d802e', '#476c32', '#718940']
+      const tint = (flower ? pink : greens)[floor(noise(x, z, 17) * 5)]
+      put('stone', tint, x, h + 5.25 * k, z, 3.55 * k, 2.38 * k, 3.5 * k, r * 6, r * 0.17)
     } else {
-      const c = r < 0.45 ? '#1e4537' : r < 0.7 ? '#335436' : '#365f48'
-      if (!lod) put('fir', c, x, h + 1.36 * k, z, 2.5 * k, (7.7 + r * 2) * k, 2.5 * k, r * 6, r * 0.04)
-      else {
-        put('cone', c, x, h + 5.25 * k, z, 2.4 * k, 7.5 * k, 2.4 * k, r * 6)
-        if (lod === 1) put('cone', c, x, h + 7 * k, z, 1.84 * k, 6.1 * k, 1.84 * k, r * 6)
+      const tint = p.snow ? '#71938e' : r < 0.46 ? '#183d2b' : r < 0.73 ? '#345e30' : '#426d39'
+      const tall = (9.5 + 3.1 * r) * k
+      if (!lod) put('fir', tint, x, h + 0.95 * k, z, 3.08 * k, tall, 3.08 * k, r * 6, r * 0.043)
+      else put('cone', tint, x, h + tall * 0.54, z, 3 * k, tall, 3 * k, r * 6)
+      if (lod === 1 || p.snow)
+        put(
+          'cone',
+          p.snow ? '#e7f2fe' : tint,
+          x,
+          h + tall * 0.83,
+          z,
+          2.17 * k,
+          tall * 0.65,
+          2.17 * k,
+          r * 6
+        )
+    }
+  }
+  if (lod < 2) {
+    for (let k = 0; k < (lod ? 105 : 810); k++) {
+      const x = (i + noise(i, j, k + 6020)) * n,
+        z = (j + noise(i, j, k + 7240)) * n
+      const { y, type, hidden, clear, region } = terrainAt(x, z)
+      if ((type !== 'grass' && !hidden) || (!hidden && clear < 0.15)) continue
+      if(region==='village' && abs(x)<121&&abs(z+5)<57){
+        // Leave the workshops, patios and the middle of the lanes clear.
+        if(clear>1.92||clear<.45||z>23&&z<39&&abs(x)<80)continue
+        const tint=noise(i,k,22)
+        put('sedge',tint>.53?'#a2ad48':'#718636',x,y-.025,z,1.3,.19+tint*.22,1.1,tint*6.28)
+        continue
       }
+      const wheat = meadow(x, z),
+        f = noise(k, i, j)
+      if (!wheat && !hidden && f < 0.45) continue
+      const shade = wheat
+        ? f < 0.45
+          ? '#e8c270'
+          : '#bb893d'
+        : region === 'blossom'
+          ? '#9ca04b'
+          : '#819140'
+      const scale = hidden ? 0.25 + f * 0.23 : wheat ? 0.78 + f * 0.61 : 0.31 + f * 0.42
+      put(lod ? 'sedge' : 'tuft', shade, x, y - 0.06, z, 1.24, scale, 1.24, f * 6.28)
     }
   }
   finish()
-  return { group, geo, mud, lod }
+  geo.computeBoundingBox()
+  const bounds = geo.boundingBox.clone().expandByScalar(6)
+  bounds.max.y += 12
+  return { group, geo, mud, lod, bounds }
 }
 /** Stream metre resolution around the vehicle, then two cheaper rings. */
-export function createLand(scene, software = false) {
+export function createLand(scene, software, tree, addLight) {
+  const models = Object.fromEntries(tree.children.map((mesh) => [mesh.name, mesh]))
+  const petals = models.DistantCrown.material.clone()
+  petals.color.set(0xffffff)
+  petals.vertexColors = false
+  petals.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `
+      vec4 flowers=texture2D(map,vMapUv);
+      diffuseColor.a*=flowers.a;
+      diffuseColor.rgb*=.55+1.23*sqrt(flowers.g);
+    `
+    )
+  }
+  models.blossoms = { geometry: models.DistantCrown.geometry, material: petals }
+  const near = foregroundTrees(models)
   const fragile = new Map(),
     hidden = new Set(),
     collapsed = new T.Matrix4().makeScale(0, 0, 0)
   const material = groundMaterial(),
     active = new Map(),
-    city = town(software),
+    village = town(software, addLight, models),
     routes = mountains.map((m) => trail(m, fragile))
-  scene.add(city, ...routes)
+  const outdoors = new T.Group()
+  outdoors.add(village, ...routes)
+  scene.add(outdoors)
   function setBoard(id, hide) {
     const board = fragile.get(id)
     if (!board) return
@@ -1124,21 +963,53 @@ export function createLand(scene, software = false) {
   let last = '',
     queue = []
   function discard(k, item) {
-    scene.remove(item.group)
+    outdoors.remove(item.group)
     item.geo.dispose()
     for (const node of item.group.children) if (node.isInstancedMesh) node.dispose()
     active.delete(k)
   }
-  function update(x, z) {
-    if (city.visible) city.userData.detail(x, z)
+  let revision = sectorRevision
+  function update(x, z, view, shadow, eye) {
+    near.reach.value = eye ? Math.max(0, hypot(x - eye.x, z - eye.z) - 0.48) : 0
+    if (revision !== sectorRevision) {
+      revision = sectorRevision
+      const old = routes[11]
+      if (old) {
+        old.removeFromParent()
+        old.traverse((obj) => {
+          if (obj.isInstancedMesh) obj.dispose()
+          if (obj.material?.map?.isCanvasTexture) {
+            obj.geometry.dispose()
+            obj.material.map.dispose()
+            obj.material.dispose()
+          }
+        })
+        routes.pop()
+      }
+      fragile.clear()
+      hidden.clear()
+      if (mountains[11]) {
+        const next = trail(mountains[11], fragile)
+        routes.push(next)
+        outdoors.add(next)
+      }
+      for (const [k, item] of active) {
+        const d = Math.hypot((item.i + 0.5) * n - x, (item.j + 0.5) * n - z)
+        if (d > 305 || !old || !mountains[11]) discard(k, item)
+      }
+      last = ''
+    }
+    outdoors.visible = !!view
+    if (!view) return
     const u = floor(x / n),
       v = floor(z / n),
       key = u + ',' + v
+    village.visible = hypot(x, z) < (software ? 408 : 685)
+    if (village.visible) village.userData.detail(x, z, view, shadow)
     if (last !== key) {
       const first = !last || !active.has(key)
       last = key
       queue = []
-      city.visible = hypot(x, z) < (software ? 408 : 685)
       routes.forEach((g, i) => {
         const m = mountains[i]
         const { u, v } = approach(m, x, z),
@@ -1165,12 +1036,26 @@ export function createLand(scene, software = false) {
       build(queue.pop())
       if (performance.now() > deadline) break
     }
+    for (const item of active.values()) {
+      const inView = view.intersectsBox(item.bounds)
+      if (inView && eye) {
+        const id = Math.floor(eye.x / 18) * 65536 + Math.floor(eye.z / 18)
+        if (item.occlusion !== id || abs(item.eyeY - eye.y) > 5) {
+          item.occlusion = id
+          item.eyeY = eye.y
+          item.behind = occluded(eye, item.bounds)
+        }
+      }
+      item.group.visible = (inView && !item.behind) || !!shadow?.intersectsBox(item.bounds)
+    }
   }
   function build({ i, j, lod, k }) {
     if (active.has(k)) discard(k, active.get(k))
-    const item = chunk(i, j, lod, material)
+    const item = chunk(i, j, lod, material, lod ? models : near.canopy)
+    item.i = i
+    item.j = j
     active.set(k, item)
-    scene.add(item.group)
+    outdoors.add(item.group)
   }
   function rut(x, z) {
     for (let i = floor((x - 0.9) / n); i <= floor((x + 0.9) / n); i++)
@@ -1190,3 +1075,66 @@ export function createLand(scene, software = false) {
   }
   return { update, rut, breakPlanks }
 }
+
+// Cull a complete tile only when its upper corners and centre all sit behind
+// intervening terrain. Keep nearby tiles and the sunlight frustum conservative.
+function occluded(eye, bounds) {
+  const u = (bounds.min.x + bounds.max.x) * 0.5,
+    v = (bounds.min.z + bounds.max.z) * 0.5
+  if (hypot(eye.x - u, eye.z - v) < 153) return false
+  for (const [x, z] of [
+    [u, v],
+    [bounds.min.x, bounds.min.z],
+    [bounds.min.x, bounds.max.z],
+    [bounds.max.x, bounds.min.z],
+    [bounds.max.x, bounds.max.z],
+  ]) {
+    let blocked = false
+    for (let k = 1; k <= 5; k++) {
+      const f = k / 6
+      if (
+        height(eye.x + (x - eye.x) * f, eye.z + (z - eye.z) * f, false) >
+        eye.y + (bounds.max.y - eye.y) * f + 9
+      ) {
+        blocked = true
+        break
+      }
+    }
+    if (!blocked) return false
+  }
+  return true
+}
+function grassGeometry(count) {
+  const v = []
+  for (let i = 0; i < count; i++) {
+    const a = 2.4 * i,
+      x = 0.85 * sin(a) * noise(i, 5),
+      z = 0.85 * cos(a) * noise(i, 3),
+      y = 0.62 + 0.4 * noise(i, 7)
+    const dx = 0.058 * cos(a),
+      dz = 0.058 * sin(a)
+    const tip = [x + 0.24 * sin(a), y, z + 0.16 * cos(a)]
+    v.push(x - dx, 0, z - dz, x + dx, 0, z + dz, ...tip, x + dx, 0, z + dz, x - dx, 0, z - dz, ...tip)
+  }
+  const geo = new T.BufferGeometry()
+  geo.setAttribute('position', new T.Float32BufferAttribute(v, 3))
+  geo.computeVertexNormals()
+  return geo
+}
+shapes.tuft = grassGeometry(16)
+shapes.sedge = grassGeometry(4)
+shapes.serac = new T.CylinderGeometry(0.56, 1.1, 1.27, 5)
+shapes.crown = mergeGeometries(
+  Array.from({ length: 13 }, (_, i) => {
+    const a = 2.4 * i,
+      r = i === 0 ? 0 : 0.62
+    return new T.IcosahedronGeometry(i === 0 ? 0.81 : 0.38 + noise(i, 12) * 0.27, 0).translate(
+      r * cos(a),
+      0.28 * sin(a * 3) + 0.09,
+      r * sin(a)
+    )
+  })
+)
+shadowCasters.add('fir')
+shadowCasters.add('crown')
+shadowCasters.add('blossoms')

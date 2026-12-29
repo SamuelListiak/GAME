@@ -1,4 +1,5 @@
-import { CFG, basic, labels, SHOP, spot } from '../shared/config.js'
+import { basic, SHOP } from '../shared/config.js'
+import { bodyTitle, bodyGrade, unlockedClass } from '../shared/bodywork.js'
 import { lots, pumps } from '../shared/world.js'
 const near = (a, b, r) => Math.hypot(a.x - b.x, a.z - b.z) < r
 export function surroundings(me) {
@@ -8,237 +9,99 @@ export function surroundings(me) {
     garage: foot && near(foot, lot, SHOP.garageRange + 4) && near(me.s, lot, SHOP.garageRange),
     sign: foot && near(foot, { x: lot.x + 4, z: lot.z - 5 }, SHOP.signRange),
     pump: !foot && pumps.some((p) => near(me.s, p, SHOP.pumpRange)),
-    drop: foot ? me.drops?.findIndex((d, i) => near(foot, spot(lot, i), CFG.range)) : -1,
   }
 }
+// The laptop only launches the two 3D workspaces. Purchases and fitting
+// happen together inside the selected workspace.
+const icons = [
+  '<path d="M4 35l4-13 13-3 15-12h31l16 13 12 3 6 12v8H89a10 10 0 1 0-20 0H35a10 10 0 1 0-20 0H4z M27 19l11-9h12v9zm27-9h12l11 9H54z M40 24h7m9 0h7 M23 29H8m76-1h12"/><circle cx="25" cy="43" r="6"/><circle cx="79" cy="43" r="6"/>',
+  '<path d="M32 6h32M48 6v8M17 15h55l6 7v7h7v-8h8v24h-8v-8h-7v9H39l-9-9H17V15zm-9 5v15m0-7h9m21-6h5v7h-5zm13 0h5v7h-5zm13 0h5v7h-5zM42 37h22"/>',
+]
+const icon = (i) =>
+  '<svg width="106" height="56" viewBox="0 0 106 56" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  icons[i] +
+  '</svg>'
 export function notebook(panel, view, send, state) {
-  let tab = 0,
-    mode = '',
-    pick,
-    side = 'front'
-  const draw = () => {
-    const { profile: b, me, prices } = state(),
-      c = b.cars[b.active]
-    const actions = []
-    function button(text, action, style = '', disabled = false) {
-      const id = actions.push(action) - 1
-      return `<button data-a="${id}" class="${style}" ${disabled ? 'disabled' : ''}>${text}</button>`
-    }
-    function mount(d, i, drop = false) {
-      const data = { ...d, index: i, drop }
-      if (d.part === 'winch') preview(data)
-      else send('mount', data)
-    }
-    function preview(data) {
-      pick = data
-      mode = 'preview'
-      side = data.side || 'front'
-      panel.className = 'ghost'
-      draw()
-    }
-    function items(ds, drop) {
-      return ds
-        .map((d, i) =>
-          button(
-            labels[d.part] + ' · T' + d.tier + '　＋',
-            () => mount(d, i, drop),
-            '',
-            drop && !near(me.foot, spot(lots[me.lot], i), CFG.range)
-          )
-        )
-        .join('')
-    }
-    const shop = () => {
-      const need = basic.filter((k) => !c.parts[k] && !b.stock.some((d) => d.part === k))
-      const total = need.reduce((a, k) => a + CFG.prices[k], 0)
-      return (
-        (total
-          ? button(
-              'Kúpiť základnú sadu · ' + total + ' $',
-              () => {
-                tab = 1
-                send('kit')
-              },
-              'primary wide',
-              total > b.cash
-            )
-          : '') +
-        '<div class="grid">' +
-        Object.keys(labels)
-          .map((k) => {
-            const level = c.parts[k] || 0,
-              stock = b.stock.some((d) => d.part === k),
-              full = level >= (basic.includes(k) ? 5 : 1)
-            const price = prices[k]
-            return button(
-              `${labels[k]} <small>${stock ? 'v sklade' : full ? '✓' : 'T' + (level + 1) + ' · ' + price + ' $'}</small>`,
-              () => send('buy', { part: k, cost: price }),
-              '',
-              full || stock || price > b.cash
-            )
-          })
-          .join('') +
-        '</div>'
-      )
-    }
-    const assembly = () => {
-      const ready = basic.filter((k) => c.parts[k]).length
-      return (
-        '<p>Namontované základné diely　' +
-        ready +
-        ' / ' +
-        basic.length +
-        '</p>' +
-        (b.stock.some((d) => basic.includes(d.part))
-          ? button('Namontovať základné diely', () => send('fitAll'), 'primary wide')
-          : '') +
-        '<div class="grid">' +
-        items(b.stock, false) +
-        '</div>' +
-        (b.drops.length
-          ? '<h3>Pred garážou</h3><p>Pristúp k dielom a stlač B.</p><div class="grid">' +
-            items(b.drops, true) +
-            '</div>'
-          : '') +
-        (c.parts.winch
-          ? button('Premiestniť navijak', () => preview({ side: c.mount, remount: true }))
-          : '') +
-        '<p>' +
-        Object.entries(c.parts)
-          .map(([k, v]) => labels[k] + ' ' + v)
-          .join(' · ') +
-        '</p>'
-      )
-    }
-    const fleet = () =>
-      '<h3>Moje autá</h3><div class="grid">' +
-      b.cars
-        .map((a, i) =>
-          button(
-            i + 1 + ' / ' + CFG.models[a.model] + ' · ' + Object.keys(a.stickers).length + ' ⛰',
-            () => send('slot', { index: i }),
-            i === b.active ? 'active' : '',
-            i === b.active
-          )
-        )
-        .join('') +
-      '</div><h3>Nový rám</h3>' +
-      button(
-        'Otvoriť 3D autosalón',
-        () => view.studio.open((model) => send('new', { model }), b),
-        'primary'
-      ) +
-      '<p>Diely z aktívneho auta sa položia pred garáž. Pri výmene sa voľné diely vrátia.</p><div class="list">' +
-      CFG.models
-        .map((n, i) =>
-          button(
-            n + ' · ' + CFG.frames[i] + ' $',
-            () => view.studio.open((model) => send('new', { model }), b, i),
-            '',
-            b.cash < CFG.frames[i] || b.cars.length >= SHOP.maxSlots
-          )
-        )
-        .join('') +
+  let active = false
+  function draw() {
+    if (!active) return
+    const { profile: b } = state(),
+      car = b.cars[b.active]
+    const body = Object.keys(car.shell).length
+    const tech = basic.filter((k) => car.parts[k]).length
+    const unlocked = unlockedClass(car.parts)
+    const needsBody = bodyGrade(car.shell) < unlocked
+    const target = tech < 8 ? 1 : needsBody ? unlocked : Math.min(3, unlocked + 1)
+    const fitted = basic.filter((k) => car.parts[k] >= target).length
+    const complete = body === 6 && tech === 8
+    const meter = (count, total) =>
+      '<div class="buildMeter">' +
+      Array.from(
+        { length: total },
+        (_, i) => '<i class="' + (i < count ? 'filled' : '') + '"></i>'
+      ).join('') +
       '</div>'
-    const colorRow = (fn) =>
-      '<div class="row">' +
-      CFG.paint
-        .map((v, i) =>
-          button('<span class="swatch" style="background:' + v + '"></span>', () => fn(v, i), 'paint')
-        )
-        .join('') +
-      '</div>'
-    const style = () =>
-      '<h3>Sprej</h3><p>Vyber odtieň a klikni na auto.</p>' +
-      colorRow((color) => {
-        send('spray', { color })
-        panel.close()
-      }) +
-      '<h3>Bunda mechanika</h3>' +
-      colorRow((_, index) => send('style', { index })) +
-      '<h3>Batoh</h3>' +
-      (b.bag.map((index) => button(CFG.eggs[index], () => send('decorate', { index }))).join('') ||
-        '<p>Hľadaj predmety v útulniach.</p>')
-    const service = () =>
-      '<p>Opotrebovanie　' +
-      Math.round(c.wear * 100) +
-      ' %</p>' +
-      button('Oprava · ' + CFG.repair + ' $', () => send('repair'), '', !c.wear || b.cash < CFG.repair) +
-      button('Núdzová brigáda · +' + CFG.job + ' $', () => {
-        panel.close()
-        send('job')
-      }) +
-      '<p>Brigáda pomôže, keď ti chýbajú peniaze na diely, benzín alebo opravu.</p>'
-    if (mode === 'preview') {
-      view.preview(me.name, side)
-      panel.innerHTML =
-        '<h3>Umiestnenie navijaka</h3><div class="row">' +
-        ['front', 'rear']
-          .map((v, i) =>
-            button(
-              i ? 'Zadný' : 'Predný',
-              () => {
-                side = v
-                draw()
-              },
-              v === side ? 'active' : ''
+    const project = bodyTitle(car.shell)
+    const select =
+      b.cars.length > 1
+        ? '<select aria-label="Projekt auta" id="project">' +
+          b.cars
+            .map(
+              (c, i) =>
+                `<option value="${i}" ${i === b.active ? 'selected' : ''}>${i + 1} · ${bodyTitle(c.shell)}</option>`
             )
-          )
-          .join('') +
-        button(
-          'Potvrdiť',
-          () => {
-            send(pick.remount ? 'remount' : 'mount', { ...pick, side })
-            panel.close()
-          },
-          'primary'
-        ) +
-        button('Zrušiť', () => panel.close()) +
-        '</div>'
-    } else if (mode === 'book') {
-      panel.innerHTML =
-        '<div class="row between"><h2>' +
-        CFG.models[c.model] +
-        '</h2><strong class="gold">' +
-        b.cash +
-        ' $</strong>' +
-        button('Zavrieť ×', () => panel.close()) +
-        '</div><div class="row">' +
-        ['Obchod', 'Montáž', 'Autá', 'Vzhľad', 'Servis']
-          .map((v, i) =>
-            button(
-              v + (i === 1 && b.stock.length ? ' (' + b.stock.length + ')' : ''),
-              () => {
-                tab = i
-                draw()
-              },
-              tab === i ? 'active' : ''
-            )
-          )
-          .join('') +
-        '</div><section>' +
-        [shop, assembly, fleet, style, service][tab]() +
-        '</section><div class="row between"><small id="feedback">' +
-        (c.saved ? 'Uložené' : 'Pred jazdou ulož zostavu') +
-        '</small>' +
-        button('Uložiť auto', () => send('save'), 'primary', !basic.every((k) => c.parts[k])) +
-        '</div>'
-    } else return
-    panel.querySelectorAll('[data-a]').forEach((el) => (el.onclick = actions[el.dataset.a]))
+            .join('') +
+          '</select>'
+        : ''
+    const hint = !body
+      ? 'Vyber šesť dielov karosérie. V Tuningu si potom dokúp techniku.'
+      : !complete
+        ? 'Na jazdu potrebuješ 6 dielov karosérie a 8 dielov tuningu.'
+        : unlocked === 3
+          ? 'Všetky triedy karosérií sú odomknuté.'
+          : needsBody
+            ? 'Offroad T2 je odomknutý. Na montáž tuningu T3 dokonči všetkých šesť dielov karosérie T2.'
+            : 'Na odomknutie karosérie T' +
+              target +
+              ' potrebuješ všetkých 8 dielov tuningu T' +
+              target +
+              '.'
+    panel.innerHTML = `
+      <div class="deskBar row between"><small>RIDGELINE　 /　 DIELŇA</small>${select}<strong class="gold">${b.cash.toLocaleString('sk-SK')} $</strong><button id="leaveBook">Zavrieť ×</button></div>
+      <h2>${project}</h2>
+      <div class="buildApps">
+        <button id="bodyApp">${icon(0)}<b>Karoséria</b><span>72 dielov　/　72 návrhov</span>
+        ${meter(body, 6)}<small>Osadené　${body} / 6</small></button>
+        <button id="tuneApp">${icon(1)}<b>Tuning</b><span>Motor, podvozok, kolesá a výbava</span>
+        ${meter(fitted, 8)}<small>T${target} a vyššie　${fitted} / 8</small></button>
+      </div>
+      <p>${hint}</p>
+      <div class="row between"><small id="feedback">${car.saved ? 'Uložené · R nastúpiť' : complete ? 'Pred jazdou ulož auto.' : 'Technika ' + tech + ' / 8'}</small>
+      <button class="primary" id="saveBuild" ${complete ? '' : 'disabled'}>Uložiť auto</button></div>`
+    panel.querySelector('#bodyApp').onclick = () => view.studio.configure(b, send)
+    panel.querySelector('#tuneApp').onclick = () =>
+      view.studio.tune(state, (type, data) => {
+        if (type === 'job') panel.close()
+        send(type, data)
+      })
+    panel.querySelector('#leaveBook').onclick = () => panel.close()
+    panel.querySelector('#saveBuild').onclick = () => send('save')
+    if (select)
+      panel.querySelector('#project').onchange = (e) => send('slot', { index: +e.target.value })
   }
   panel.addEventListener('close', () => {
     if (panel.open) return
-    mode = ''
+    active = false
     panel.className = ''
-    view.preview(state().me?.name, null)
+    view.inspect(null)
   })
   return {
     draw,
-    open(i = 0) {
-      tab = i
-      mode = 'book'
-      view.preview(state().me.name, null)
-      panel.className = 'book'
+    open() {
+      active = true
+      document.exitPointerLock?.()
+      panel.className = 'book boot'
+      view.inspect(state().me.name, 'desk')
       draw()
       panel.showModal()
     },

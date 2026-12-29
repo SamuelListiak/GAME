@@ -158,7 +158,7 @@ function part(parent, shape, color, x, y, z, w, h, d) {
   const mesh = new T.Mesh(shape, materials.get(color))
   mesh.position.set(x, y, z)
   mesh.scale.set(w, h, d)
-  mesh.castShadow = true
+  mesh.receiveShadow = true
   parent.add(mesh)
   return mesh
 }

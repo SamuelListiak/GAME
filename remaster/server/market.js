@@ -5,7 +5,7 @@ export function createMarket(random = Math.random) {
   const factors = Object.fromEntries(Object.keys(CFG.prices).map((k) => [k, 0]))
   return {
     price(k, tier) {
-      if (tier > (basic.includes(k) ? 5 : 1)) return null
+      if (tier > (basic.includes(k) ? 3 : 1)) return null
       if (basic.includes(k) && tier === 1) return CFG.prices[k]
       const base = tier === 1 ? CFG.prices[k] : CFG.upgrades[tier] / basic.length
       return Math.round(base * (1 + factors[k]))

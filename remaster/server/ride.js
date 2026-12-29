@@ -1,10 +1,12 @@
-import { CFG, DRIVE, fitment, rideLift } from '../shared/config.js'
+import './crown.js'
+import { CFG, DRIVE, rideLift } from '../shared/config.js'
+import { vehicleSpec, runningEngine } from '../shared/bodywork.js'
 import { height, beyondBelay, anchors, obstacles, forbidden, lots } from '../shared/world.js'
 import { Drive } from '../shared/drive.js'
 export const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 export function mountPoint(p) {
   const a = p.state,
-    spec = fitment[p.car.model],
+    spec = vehicleSpec(p.car),
     k = (p.car.mount === 'rear' ? 1 : -1) * spec.mount
   return {
     x: a.x + k * Math.sin(a.yaw),
@@ -101,7 +103,7 @@ export class Rider {
         return this.notify('Tu platí zákaz navijaka.')
       const n = length(mountPoint(this), a)
       if (n > CFG.cable) return this.notify('Nedostatok lana.')
-      const spec = fitment[this.car.model]
+      const spec = vehicleSpec(this.car)
       this.rope = {
         ...a,
         length: n + 0.1,
@@ -153,12 +155,13 @@ export class Rider {
       this.driving && !extra.lock ? { ...k, gear: this.gear } : { park: true, gear: 0 },
       {
         hood: p.hood || 1,
-        engine: p.engine || 1,
+        engine: runningEngine(this.car),
         wheels: p.wheels || 1,
         suspension: p.suspension || 1,
         awd: !!p.awd,
         power: extra.power ?? 1,
         wind: extra.wind || 0,
+        weather: this.weather?.safe ? null : this.weather,
       },
       extra.tether ?? (this.rope?.held ? null : this.rope),
       this.players

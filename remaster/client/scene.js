@@ -1,24 +1,53 @@
+import { grime } from './terrain-effects.js'
+import { atmosphere } from './atmosphere.js'
 import { avatar, animateDriver } from './driver.js'
 import { samplePose } from './motion.js'
-import { constrainCamera } from './camera.js'
+import { constrainCamera, outdoorView } from './camera.js'
+import { localLights, mountainSky, postProcessing } from './lighting.js'
 import { effects } from './events.js'
 import { badges } from './badges.js'
 import { workshops } from './workshop.js'
 import * as T from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { createLand } from './land.js'
-import { makeCar, preloadCars, previewWinch, poseWheels } from './vehicle.js'
+import { makeCar, preloadCars, poseWheels, contactPlane, contactMaterial } from './vehicle.js'
 import { height, surface, anchors, lots } from '../shared/world.js'
 import { CFG } from '../shared/config.js'
 const V = T.Vector3,
   vec = ({ x, y, z }) => new V(x, y, z),
   cube = new T.BoxGeometry(),
   mats = new Map()
+const angles = {
+  wheels: [1.32, 0.32, -0.5],
+  plate: [0.09, 0.12, 1.05],
+  engine: [1.25, 1.68, -1.12],
+  hood: [1.5, 1.7, -1.9],
+  glass: [2.4, 1.1, -2.6],
+  lights: [0.95, 0.55, -2.7],
+  tank: [1.65, 1.5, 1.45],
+  suspension: [2.8, 1.7, -1.8],
+  awd: [2.3, 1.55, 1.1],
+  tow: [1.1, 0.65, 1.6],
+}
+function detailShot(car, part) {
+  const { rear, front, wheels, plate, detail } = car.userData
+  const target = new V(0, 0.9, 0)
+  let offset = new V(...(angles[part] || [3.7, 1.9, -3.2]))
+  if (part === 'wheels') target.copy(wheels[1].position)
+  else if (part === 'plate') target.copy(plate)
+  else if (part === 'winch') {
+    const back = car.userData.winch.position.z > 0
+    target.copy(back ? rear : front)
+    offset.set(1.05, 0.58, back ? 1.65 : -1.65)
+  } else if (detail) target.copy(detail)
+  return [target, offset.multiplyScalar(Math.max(1, 1.38 / (innerWidth / innerHeight)))]
+}
 function box(g, color, x, y, z, w, h, d) {
   if (!mats.has(color)) mats.set(color, new T.MeshStandardMaterial({ color }))
   const b = new T.Mesh(cube, mats.get(color))
   b.position.set(x, y, z)
   b.scale.set(w, h, d)
-  b.castShadow = b.receiveShadow = true
+  b.receiveShadow = true
   g.add(b)
   return b
 }
@@ -45,26 +74,53 @@ function drawRope(line, start, end, len) {
   }
   p.needsUpdate = true
 }
+async function loadScenery(renderer) {
+  const loader = new GLTFLoader()
+  // Embedded textures are blob images. Load through img-src so the game
+  // works with the server's same-origin fetch policy, including over HTTP.
+  loader.register((parser) => {
+    parser.textureLoader = new T.TextureLoader(parser.options.manager)
+    return { name: 'EmbeddedImages' }
+  })
+  const anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy())
+  return Promise.all(
+    ['service-bay', 'street-tree'].map(async (name) => {
+      const { scene } = await loader.loadAsync('/client/models/' + name + '.glb')
+      for (const { material } of scene.children) {
+        if (material.map) material.map.anisotropy = anisotropy
+        if (material.normalMap) material.normalMap.anisotropy = Math.min(2, anisotropy)
+      }
+      return scene
+    })
+  )
+}
+
 export async function makeView(canvas) {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
   const gl = renderer.getContext(),
     info = gl.getExtension('WEBGL_debug_renderer_info')
   const software =
     !!info && /swiftshader|llvmpipe|software/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL))
+  const hdr = !software && !!gl.getExtension('EXT_color_buffer_float')
+  renderer.outputColorSpace = T.SRGBColorSpace
+  renderer.toneMapping = T.ACESFilmicToneMapping
+  renderer.toneMappingExposure = 0.97
   renderer.shadowMap.enabled = !software
   renderer.shadowMap.type = T.PCFSoftShadowMap
   const scene = new T.Scene(),
-    camera = new T.PerspectiveCamera(54, 1, 0.08, 740)
+    camera = new T.PerspectiveCamera(54, 1, 0.11, 9000)
+  let pipeline
   const resize = () => {
-    renderer.setPixelRatio(software ? 0.64 : Math.min(1.5, devicePixelRatio))
+    const pixelBudget = Math.sqrt(3200000 / (innerWidth * innerHeight))
+    renderer.setPixelRatio(software ? 0.64 : Math.min(1.5, devicePixelRatio, pixelBudget))
     renderer.setSize(innerWidth, innerHeight, false)
+    pipeline?.resize()
     camera.aspect = innerWidth / innerHeight
     camera.updateProjectionMatrix()
   }
   resize()
   window.addEventListener('resize', resize)
-  scene.background = new T.Color(0xc9dce6)
-  scene.fog = new T.FogExp2(0xc6d8e4, software ? 0.01 : 0.0049)
+  scene.fog = new T.FogExp2(0xc8d8e1, software ? 0.01 : 0.0046)
   // Tiled density field for high cloud banks. Sampling the sky direction
   // holds them at infinity as the camera moves between city and peaks.
   const pixels = new Uint8Array(128 * 128)
@@ -77,55 +133,40 @@ export async function makeView(canvas) {
   skyNoise.wrapS = skyNoise.wrapT = T.RepeatWrapping
   skyNoise.magFilter = skyNoise.minFilter = T.LinearFilter
   skyNoise.needsUpdate = true
-  const sky = new T.Mesh(
-    new T.SphereGeometry(640, 36, 24),
-    new T.ShaderMaterial({
-      uniforms: { density: { value: skyNoise } },
-      side: T.BackSide,
-      depthWrite: false,
-      vertexShader:
-        'varying vec3 v;void main(){v=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-      fragmentShader: `varying vec3 v; uniform sampler2D density;
- void main(){vec3 n=normalize(v);float y=smoothstep(-.04,.55,n.y);
- vec3 c=mix(vec3(.64,.77,.84),vec3(.11,.35,.64),pow(y,.63));
- vec2 uv=n.xz/max(.04,n.y)*.018;
- float cloud=texture2D(density,uv).r*.52+texture2D(density,uv*2.7).r*.29+texture2D(density,uv*6.2).r*.13+texture2D(density,uv*13.).r*.06;
- c=mix(c,vec3(.99,.901,.789),smoothstep(.48,.82,cloud)*smoothstep(.01,.26,n.y)*.63);
- c+=vec3(.158,.065,.016)*(1.-smoothstep(.0,.21,n.y));
- float sun=max(dot(n,normalize(vec3(-.6,.43,-.66))),0.);
- gl_FragColor=vec4(c+vec3(1.,.72,.35)*(pow(sun,12.)*.36+pow(sun,900.)*2.),1.);
- #include <colorspace_fragment>
- }`,
-    })
-  )
-  scene.add(sky)
-  const sun = new T.DirectionalLight(0xffe6bf, 2.38)
-  sun.castShadow = true
-  sun.shadow.mapSize.set(1536, 1536)
+  const sunlight = new V(-48, 47, -36)
+  const sky = mountainSky(renderer, scene, sunlight, skyNoise, hdr)
+  const sun = new T.DirectionalLight(0xffe1b5, 3.05)
+  sun.castShadow = !software
+  sun.shadow.mapSize.set(2048, 2048)
   Object.assign(sun.shadow.camera, { left: -33, right: 33, bottom: -33, top: 33, near: 0.5, far: 150 })
-  sun.shadow.normalBias = 0.035
-  sun.shadow.bias = -0.0002
-  scene.add(sun, sun.target, new T.HemisphereLight(0xe4f1ff, 0xd1b995, 1.66))
+  sun.shadow.normalBias = 0.022
+  sun.shadow.bias = -0.0001
+  const sunRight = new V().crossVectors(sun.up, sunlight).normalize()
+  const sunUp = new V().crossVectors(sunlight, sunRight).normalize()
+  const texel = (sun.shadow.camera.right - sun.shadow.camera.left) / sun.shadow.mapSize.x
+  const ambient = new T.HemisphereLight(0xcce5ff, 0xd6ac83, 1.32)
+  scene.add(sun, sun.target, ambient)
+  scene.userData.air = {
+    color: scene.fog.color.clone(),
+    density: scene.fog.density,
+    power: sun.intensity,
+  }
+  const atmosphereAt = atmosphere(scene, sky, skyNoise, sun, sunlight, ambient, software)
+  const [[bay, tree]] = await Promise.all([loadScenery(renderer), preloadCars()])
+  const lights = localLights(scene, software)
   const updateEvents = effects(scene),
     updateBadges = badges(scene),
-    updateLots = workshops(scene),
-    land = createLand(scene, software),
+    updateLots = workshops(scene, bay, lights.add),
+    land = createLand(scene, software, tree, lights.add),
     actors = new Map(),
     ray = new T.Raycaster(),
     markers = []
-  await preloadCars()
+  if (hdr) {
+    pipeline = postProcessing(renderer, scene, camera)
+    pipeline.resize()
+  }
   const markerGeo = new T.TorusGeometry(0.35, 0.052, 6, 24),
     markerMat = new T.MeshBasicMaterial({ color: 0xffd26a, depthTest: false })
-  // Contact darkening also grounds cars when software WebGL disables shadow maps.
-  const contactPlane = new T.PlaneGeometry(3.2, 5.5).rotateX(-Math.PI / 2)
-  const contactMaterial = new T.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    vertexShader:
-      'varying vec2 coord;void main(){coord=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-    fragmentShader:
-      'varying vec2 coord;void main(){vec2 v=abs(coord*2.-1.);float d=smoothstep(.33,1.,v.x)*.9;gl_FragColor=vec4(.04,.02,.01,.46*(1.-d)*(1.-smoothstep(.4,1.,v.y))*(1.-smoothstep(.76,1.,v.x)));}',
-  })
   const fresh = () => {
     const line = ropeMesh()
     scene.add(line)
@@ -133,26 +174,43 @@ export async function makeView(canvas) {
   }
   let focus = null,
     angle = 0,
-    tilt = 0.34,
+    tilt = 0.235,
     zoom = 8,
     offset = 0,
     carrying = false,
     look = -0.14,
     heading = 0,
-    ghost
+    inspection,
+    returning = 0
   function actor(p, dt, now, first) {
     if (!actors.has(p.name)) actors.set(p.name, fresh())
     const a = actors.get(p.name),
       s = samplePose(a.motion, p.s, now, 1000 / CFG.send),
-      c = p.car
+      c = (inspection?.name === p.name && inspection.car) || p.car
     a.pose = s
-    const key = JSON.stringify([c.parts, c.model, c.paint, c.mount, c.stickers, c.egg])
+    const part = inspection?.car === c ? inspection.part : null
+    const key = JSON.stringify([
+      c.parts,
+      c.shell,
+      c.model,
+      c.paint,
+      c.mount,
+      c.rim,
+      c.plate,
+      c.stickers,
+      c.egg,
+      part,
+    ])
     if (key !== a.key) {
-      if (a.car) scene.remove(a.car)
-      a.car = makeCar(c)
-      const shadow = new T.Mesh(contactPlane, contactMaterial)
-      shadow.position.y = 0.075 - a.car.userData.lift
-      a.car.add(shadow)
+      if (a.car) {
+        a.car.userData.release?.()
+        scene.remove(a.car)
+      }
+      a.car = makeCar(c, part)
+      a.grime = grime(a.car)
+      a.contact = new T.Mesh(contactPlane, contactMaterial(a.car.userData.wheels.length > 0))
+      a.contact.raycast = () => {}
+      a.car.add(a.contact)
       a.car.position.copy(s)
       a.key = key
       scene.add(a.car)
@@ -167,11 +225,12 @@ export async function makeView(canvas) {
     }
     const car = a.car,
       alpha = 1 - Math.exp(-dt * 21)
+    a.grime.value = p.s.dirt || 0
     car.position.copy(s)
-    car.position.y += car.userData.lift
+    car.position.y += car.userData.lift - 0.185 * (p.s.sink || 0)
     car.rotation.set(s.pitch, s.yaw, s.roll, 'YXZ')
     a.angle -= (s.speed * dt) / car.userData.radius
-    poseWheels(car, s, a.angle)
+    poseWheels(car, s, a.angle, a.contact)
     if (Math.abs(s.speed) > 0.5 && surface(s.x, s.z) === 'mud')
       for (const dir of [-1, 1])
         land.rut(s.x + 0.87 * dir * Math.cos(s.yaw), s.z - 0.87 * dir * Math.sin(s.yaw))
@@ -211,14 +270,16 @@ export async function makeView(canvas) {
   function render(players, me, dt) {
     for (const [name, a] of actors)
       if (!players.some((p) => p.name === name)) {
+        a.car.userData.release?.()
         scene.remove(a.car, a.doll, a.line)
         a.line.geometry.dispose()
         a.line.material.dispose()
         actors.delete(name)
       }
-    const now = performance.now(),
-      book = document.querySelector('dialog.book[open]')
-    const first = !!me.foot && !book && !ghost?.parent
+    const now = performance.now()
+    const first = !!me.foot && !inspection
+    const previousPosition = camera.position.clone()
+    const previousRotation = camera.quaternion.clone()
     if (carrying !== !!me.foot) {
       carrying = !!me.foot
       heading = me.s.yaw
@@ -228,7 +289,22 @@ export async function makeView(canvas) {
     }
     for (const p of players) actor(p, dt, now, first && p === me)
     const self = actors.get(me.name)
-    if (first) {
+    if (inspection) {
+      self.doll.visible = false
+      const { part } = inspection
+      if (part === 'desk') {
+        const lot = lots[me.lot]
+        const normal = new V(Math.sin(0.87), 0, Math.cos(0.87))
+        focus = new V(lot.x - 3.38, 1.48, lot.z).addScaledVector(normal, -0.25)
+        camera.position.copy(focus).addScaledVector(normal, Math.max(0.77, 1.11 / camera.aspect))
+      } else {
+        const [target, offset] = detailShot(self.car, part)
+        focus = self.car.localToWorld(target)
+        camera.position.copy(focus).add(offset.applyQuaternion(self.car.quaternion))
+        focus.y -= offset.length() * 0.095
+      }
+      camera.lookAt(focus)
+    } else if (first) {
       angle = heading
       // Keep the eye ahead of the collar as the torso bends forward.
       const bend = Math.max(0, -Math.sin(self.doll.userData.waist.rotation.x))
@@ -240,22 +316,13 @@ export async function makeView(canvas) {
       const target = self.car.position.clone()
       target.y += 1.04
       angle = self.pose.yaw + offset
-      if (book) {
-        target.x += 2
-        angle = me.s.yaw - 0.5
-      }
       if (!focus || focus.distanceTo(target) > 20) focus = target
       focus.lerp(target, 1 - Math.exp(-dt * 15))
       if (!focus) return
-      if (ghost?.parent) {
-        const pivot = ghost.parent
-        focus.copy(pivot.position)
-        focus.y += 0.9
-        angle = me.s.yaw + (ghost.position.z < 0 ? 2.54 : -0.61)
-      }
       const d = me.foot ? Math.min(zoom, 5.6) : zoom
       // Lift the view in confined spaces so the chase camera stays above the car.
-      let pitch = tilt
+      const vista = T.MathUtils.smoothstep(target.y, 295, 475)
+      let pitch = Math.max(0.03, tilt - 0.45 * (self.pose.pitch || 0) - 0.107 * vista)
       for (const { lot } of players) {
         const dx = Math.abs(focus.x - lots[lot].x),
           dz = Math.abs(focus.z - lots[lot].z)
@@ -279,23 +346,56 @@ export async function makeView(canvas) {
       }
       camera.lookAt(focus)
     }
-    const fov = first ? 76 : 54
+    const blend = inspection || returning > 0 ? 1 - Math.exp(-dt * 8) : 1
+    returning = Math.max(0, returning - dt)
+    if (blend < 1) {
+      camera.position.lerp(previousPosition, 1 - blend)
+      camera.quaternion.slerp(previousRotation, 1 - blend)
+    }
+    const fov = T.MathUtils.lerp(camera.fov, first ? 76 : 54, blend)
     if (camera.fov !== fov) {
       camera.fov = fov
       camera.updateProjectionMatrix()
     }
-    updateLots(players, me)
     updateBadges(players, me, camera, actors)
     updateEvents(me, players, actors, camera, dt)
     mark(me)
-    draw(focus)
+    draw(focus, players, me, dt)
   }
-  function draw(focus) {
-    sky.position.copy(focus)
+  const viewFrustum = new T.Frustum()
+  const clipMatrix = new T.Matrix4()
+  function draw(focus, players, me, dt) {
+    atmosphereAt(camera, me, me?.sunTime ?? (Date.now() / 1000) % 10800)
+    sunRight.crossVectors(sun.up, sunlight).normalize()
+    sunUp.crossVectors(sunlight, sunRight).normalize()
     sun.target.position.copy(focus)
-    sun.position.copy(focus).add(new V(-44, 60, -32))
-    land.update(focus.x, focus.z)
-    renderer.render(scene, camera)
+    // Keep the sun's projection on whole shadow texels as the camera moves.
+    for (const axis of [sunRight, sunUp]) {
+      const d = focus.dot(axis)
+      sun.target.position.addScaledVector(axis, Math.round(d / texel) * texel - d)
+    }
+    sun.position.copy(sun.target.position).add(sunlight)
+    camera.updateMatrixWorld()
+    viewFrustum.setFromProjectionMatrix(
+      clipMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    )
+    if (sun.castShadow) {
+      sun.target.updateMatrixWorld()
+      sun.updateMatrixWorld()
+      sun.shadow.updateMatrices(sun)
+    }
+    const shadow = sun.castShadow ? sun.shadow.getFrustum() : null
+    if (me) updateLots(players, me, viewFrustum, shadow)
+    lights.update(focus.x, focus.z)
+    land.update(
+      focus.x,
+      focus.z,
+      outdoorView(viewFrustum, camera.position, players),
+      shadow,
+      camera.position
+    )
+    if (pipeline) pipeline.draw(dt)
+    else renderer.render(scene, camera)
   }
   function mark(me) {
     const list = me.rope?.held ? anchors(me.foot.x, me.foot.z, CFG.range) : []
@@ -361,12 +461,12 @@ export async function makeView(canvas) {
       look = 0
       heading = angle
       offset = 0
-      tilt = 0.34
+      tilt = 0.235
       zoom = 8
     },
-    preview(name, side) {
-      ghost?.removeFromParent()
-      ghost = side ? previewWinch(actors.get(name).car, side) : null
+    inspect(name, part, car) {
+      if (!name && inspection) returning = 0.75
+      inspection = name ? { name, part, car } : null
     },
   }
 }

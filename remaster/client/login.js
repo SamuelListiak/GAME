@@ -1,3 +1,4 @@
+import { series } from '../shared/bodywork.js'
 import { makeCar } from './vehicle.js'
 import { CFG, basic } from '../shared/config.js'
 import { height, mountains } from '../shared/world.js'
@@ -36,6 +37,7 @@ export function login(view, send) {
   }
   const demo = makeCar({
     paint: CFG.paint[0],
+    shell: series(5),
     parts: Object.fromEntries([...basic, 'winch'].map((k) => [k, 1])),
     mount: 'front',
   })

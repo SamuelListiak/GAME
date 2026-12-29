@@ -6,16 +6,19 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 import binary from '@sparticuz/chromium'
-import { basic, CFG } from '../shared/config.js'
+import { CFG } from '../shared/config.js'
 import { mountains } from '../shared/world.js'
 
 const timeout = 60000
 const server = spawn(process.execPath, [fileURLToPath(new URL('../server/main.js', import.meta.url))], {
   env: { ...process.env, RIDGE_DB: ':memory:', PORT: '0', HOST: '127.0.0.1' },
   stdio: ['ignore', 'pipe', 'inherit'],
+  windowsHide: true,
 })
 const exit = once(server, 'exit')
 const errors = []
@@ -47,7 +50,7 @@ async function open(viewport, mobile = false) {
   return context
 }
 async function capture(name, selectors) {
-  const path = '/tmp/ride-' + name + '.png'
+  const path = join(tmpdir(), 'ride-' + name + '.png')
   await page.screenshot({ path, scale: 'css' })
   console.log(path)
   assert.deepEqual(errors, [])
@@ -90,52 +93,72 @@ async function assemble() {
   await page.locator('#showroom[open]').waitFor()
   assert.equal(await page.locator('[data-car]').count(), 2)
   await capture('lipa', ['#showroom .primary', '#showroom h2'])
-  await button(/Iskra GT/).click()
+  await button(/Iskra/).click()
   await page.keyboard.press('ArrowRight')
   await capture('iskra', ['#showroom .primary', '#showroom h2'])
   await button(/Vybrať rám zdarma/).click()
-  await untilText('#money', /^5000 \$$/)
+  await untilText('#money', CFG.cash + ' $')
   await key('R')
   await untilText('#notice', /Dokonči montáž/)
   await capture('garage', ['#view', '#keys', '#hint', '#money'])
   await key('B')
-  await untilText('#panel h2', 'Iskra GT')
-  await button('Autá').click()
-  await button(/Otvoriť 3D/).click()
-  assert.equal(await page.locator('[data-car]').count(), 5)
-  await button(/Toro V12/).click()
-  assert.ok(await page.locator('#showroom .primary').isDisabled())
-  await button(/Späť/).click()
-  await button('Obchod').click()
-  const kit = button(/Kúpiť základnú sadu/)
-  assert.match(await kit.innerText(), /4300/)
-  await kit.click()
-  await button('Namontovať základné diely').click()
-  await untilText('#panel section', basic.length + ' / ' + basic.length)
-  await button('Obchod').click()
+  await untilText('#panel h2', '0/6')
+  assert.equal(await page.locator('.buildApps button').count(), 2)
+  await page.locator('#bodyApp').click()
+  assert.equal(await page.locator('#design optgroup option').count(), 72)
+  await page.selectOption('#design', '66')
+  assert.ok(await page.locator('#fit').isDisabled())
+  await page.locator('[data-slot="5"]').click()
+  await page.locator('#awards').click()
+  await page.locator('#tryWinch').click()
+  await capture('bumper', ['#tryWinch', '#awards', '#fit', '.variants'])
+  await page.locator('#reset').click()
+  await page.locator('[data-category="0"]').click()
+  await page.locator('[data-choice="0"]').click()
+  await page.locator('#fit').click()
+  await untilText('#panel h2', '1/6')
+  await page.locator('#bodyApp').click()
+  await page.selectOption('#design', '24')
+  assert.ok(await page.locator('#fit').isDisabled())
+  await page.selectOption('#design', '0')
+  await page.locator('#fit').click()
+  await untilText('#bodyApp small', /6 \/ 6/)
   await capture('notebook', ['#panel', '#feedback', '#panel .primary'])
-  await button(/^Navijak/).click()
-  await button(/Montáž.*\(1\)/).click()
-  await button(/^Navijak/).click()
-  await untilText('#panel button.active', 'Predný')
-  await capture('front', ['#panel', '#panel button'])
-  await button('Zadný').click()
-  await untilText('#panel button.active', 'Zadný')
-  await capture('rear', ['#panel', '#panel button'])
-  await button('Potvrdiť').click()
-  await page.locator('#panel').waitFor({ state: 'hidden' })
-  await key('B')
-  await button(/^Montáž/).click()
-  await button('Premiestniť navijak').waitFor()
-  await button('Uložiť auto').click()
+  await page.locator('#tuneApp').click()
+  assert.equal(await page.locator('.packingList > span').count(), 8)
+  await page.locator('#fit').click()
+  await untilText('#rating', 'Osadené T1')
+  await page.locator('[data-level="2"]').click()
+  await capture('engine', ['#showroom .primary', '#showroom h2', '.levels'])
+  await page.locator('[data-level="3"]').click()
+  assert.ok(await page.locator('#fit').isDisabled())
+  await page.locator('[data-system="wheels"]').click()
+  assert.equal(await page.locator('[data-rim]').count(), 20)
+  await page.locator('[data-rim="18"]').click()
+  await capture('wheels', ['.rimGrid', '#fit'])
+  await page.locator('#fit').click()
+  await untilText('#reason', /Tuning osadený|Už osadené/)
+  await page.locator('[data-section="awd"]').click()
+  await page.locator('[data-system="winch"]').click()
+  await capture('front', ['#fit', '[data-side="front"]'])
+  await page.locator('[data-side="rear"]').click()
+  await capture('rear', ['#fit', '[data-side="rear"]'])
+  await page.locator('#fit').click()
+  await untilText('[data-system="winch"] small', '✓')
+  await page.locator('#showroom .leave').click()
+  await page.locator('#saveBuild').click()
   await untilText('#feedback', /Uložené|Auto uložené/)
-  balance = (await page.locator('#panel strong.gold').innerText()).trim()
-  const cash = Number.parseInt(balance, 10)
-  assert.ok(
-    cash >= 700 - CFG.prices.winch * (1 + CFG.marketLimit) &&
-      cash <= 700 - CFG.prices.winch * (1 - CFG.marketLimit)
+  const cash = Number.parseInt(
+    (await page.locator('#panel strong.gold').innerText()).replace(/\s/g, ''),
+    10
   )
-  await button(/Zavrieť/).click()
+  balance = cash + ' $'
+  const budget = CFG.cash - 4300
+  assert.ok(
+    cash >= budget - CFG.prices.winch * (1 + CFG.marketLimit) &&
+      cash <= budget - CFG.prices.winch * (1 - CFG.marketLimit)
+  )
+  await page.locator('#leaveBook').click()
 }
 async function drive() {
   await key('R')
@@ -164,7 +187,8 @@ async function drive() {
   await capture('exit', ['#view', '#keys'])
   await key('M')
   await page.locator('.map canvas').waitFor()
-  assert.equal(await page.locator('.map [data-id]').count(), mountains.length)
+  assert.equal(await page.locator('.map [data-id]').count(), 11)
+  assert.equal(await page.locator('.map [data-id=\"12\"]').count(), 0)
   await capture('map', ['#panel', '.map canvas', '#close'])
   await button('Benzínka').click()
   await untilText('#place', 'Benzínka')
@@ -207,14 +231,23 @@ try {
   url = String(output[0]).trim()
   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/)
   assert.ok((await fetch(url)).ok)
-  browser = await chromium.launch({
-    executablePath: await binary.executablePath(),
-    args: binary.args.filter(
-      (a) => a !== '--disable-web-security' && a !== '--allow-running-insecure-content'
-    ),
-    headless: true,
-    timeout,
-  })
+  browser = await chromium.launch(
+    process.platform === 'win32'
+      ? {
+          channel: 'chrome',
+          args: ['--force-high-performance-gpu'],
+          headless: true,
+          timeout,
+        }
+      : {
+          executablePath: await binary.executablePath(),
+          args: binary.args.filter(
+            (a) => a !== '--disable-web-security' && a !== '--allow-running-insecure-content'
+          ),
+          headless: true,
+          timeout,
+        }
+  )
   const desktop = await open({ width: 1200, height: 800 })
   await assemble()
   await drive()
@@ -238,7 +271,7 @@ try {
         .allTextContents()
         .catch(() => [])
     )
-    await page.screenshot({ path: '/tmp/ride-failure.png', timeout: 12000 }).catch(() => {})
+    await page.screenshot({ path: join(tmpdir(), 'ride-failure.png'), timeout: 12000 }).catch(() => {})
   }
   throw error
 } finally {

@@ -1,3 +1,4 @@
+import { series } from '../shared/bodywork.js'
 // Eight authoritative cars, including world queries and JSON snapshot encoding.
 // Excludes SQLite, socket I/O and GPU work. Time is measured for all eight combined.
 import { Rider } from '../server/ride.js'
@@ -20,6 +21,7 @@ for (let i = 0; i < lots.length; i++) {
   }
   p.commit = () => {}
   p.car.parts = Object.fromEntries(basic.map((k) => [k, 1]))
+  p.car.shell = series(1)
   p.car.saved = true
   p.car.fuel = CFG.capacity[1]
   p.keys = { gas: true }

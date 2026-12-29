@@ -23,8 +23,8 @@ test('eight clear lots, drive-through station and nearby recovery points', () =>
   assert.ok(anchors(0, 32, 28).length >= 1)
   assert.ok(anchors(0, -38, 28).length >= 1)
 })
-test('continuous north access from garage to Javorový vrch', () => {
-  for (let z = 32; z > -W.routeRadius; z--) {
+test('continuous north access from garage to the forest track', () => {
+  for (let z = 32; z > -W.highway; z--) {
     assert.equal(surface(0, z), 'road')
     assert.ok(Math.abs(height(0, z)) < 0.001)
     assert.equal(obstacles(0, z, 2).length, 0)
@@ -120,11 +120,11 @@ test('workshop walls exist only while occupied and leave the north gate open', (
   assert.ok(!p.blocked(x + 6, z))
 })
 
-test('city facade corners cannot be entered on foot', async () => {
+test('village facade corners cannot be entered on foot', async () => {
   const { buildings } = await import('../shared/world.js')
   for (const b of buildings)
-    for (const dx of [-8.55, 8.55])
-      for (const dz of [-8.55, 8.55]) {
+    for (const dx of [-b.w/2,b.w/2])
+      for (const dz of [-b.d/2,b.d/2]) {
         const x = b.x + dx,
           z = b.z + dz
         assert.ok(obstacles(x, z, 2).some((p) => Math.hypot(x - p.x, z - p.z) < p.r + 0.28))

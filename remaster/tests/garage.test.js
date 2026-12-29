@@ -1,10 +1,12 @@
 // Integration • TR-garage-001 • blocking evidence in remaster/tests/garage.test.js
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { series } from '../shared/bodywork.js'
 import { CFG, SHOP, basic, spot } from '../shared/config.js'
 import { lots, pumps } from '../shared/world.js'
 import { Rider } from '../server/ride.js'
 import {
+  chassis,
   initialProfile,
   garageAction,
   enterWorkshop,
@@ -36,6 +38,19 @@ function workshop(t, profile = initialProfile('Terka')) {
   }
   return { rider, profile, act, assemble, saved, messages, purchases }
 }
+// A returning player can still have spare frames and parts left on the
+// ground by the legacy dealership. New accounts build on their own chassis.
+function legacyTransfer(profile, model) {
+  const donor = profile.cars[profile.active]
+  profile.drops = Object.entries(donor.parts).map(([part, tier]) => ({
+    part,
+    tier,
+    from: profile.active,
+  }))
+  donor.parts = {}
+  profile.cars.push({ ...chassis(model), shell: series(5) })
+  profile.active = profile.cars.length - 1
+}
 function inventory(profile) {
   const parts = profile.cars.flatMap((c) =>
     Object.entries(c.parts).map(([part, tier]) => ({ part, tier }))
@@ -45,14 +60,14 @@ function inventory(profile) {
 
 test('starter budget, incomplete builds and first departure require an explicit save', (t) => {
   const { act, rider, profile, saved } = workshop(t)
-  assert.equal(profile.cash, 5000)
+  assert.equal(profile.cash, CFG.cash)
   assert.deepEqual(inventory(profile), [])
   act('save')
   act('seat')
   assert.equal(rider.driving, false)
   act('kit')
   act('kit')
-  assert.equal(profile.cash, 700)
+  assert.equal(profile.cash, CFG.cash - 4300)
   assert.equal(profile.stock.length, basic.length)
   act('fitAll')
   assert.ok(ready(rider.car))
@@ -74,12 +89,16 @@ test('purchase uses server price, checks cash, charges once and permits only fro
   const buy = { part: 'winch', cost: CFG.prices.winch }
   act('buy', { ...buy, cost: 0 })
   act('buy', { part: '__proto__', cost: 0 })
+  const available = profile.cash
+  profile.cash = CFG.prices.awd - 1
   act('buy', { part: 'awd', cost: CFG.prices.awd })
-  assert.equal(profile.cash, 700)
+  assert.equal(profile.cash, CFG.prices.awd - 1)
+  profile.cash = available
+  assert.equal(profile.cash, CFG.cash - 4300)
   act('buy', buy)
   act('buy', buy)
   assert.deepEqual(purchases, ['winch'])
-  assert.equal(profile.cash, 700 - buy.cost)
+  assert.equal(profile.cash, CFG.cash - 4300 - buy.cost)
   const mount = { index: 0, part: 'winch', tier: 1 }
   act('mount', { ...mount, side: 'side' })
   assert.equal(profile.stock.length, 1)
@@ -102,9 +121,7 @@ test('slot, drop and reload preserve unique parts, the tank contents and permane
   const parts = inventory(profile)
   act('new', { model: 2 })
   assert.equal(profile.cars.length, 1)
-  profile.cash = CFG.frames[1]
-  act('new', { model: 1 })
-  assert.equal(profile.cash, 0)
+  legacyTransfer(profile, 1)
   assert.equal(profile.active, 1)
   assert.deepEqual(old.parts, {})
   assert.deepEqual(inventory(profile), parts)
@@ -141,12 +158,13 @@ test('slot, drop and reload preserve unique parts, the tank contents and permane
   reloaded.act('slot', { index: 0 })
   assert.deepEqual(inventory(reloaded.profile), parts)
 })
-test('unclaimed parts return on slot switch, even when creating another chassis immediately', (t) => {
+test('unclaimed parts return on slot switch across a full legacy garage', (t) => {
   const { act, assemble, rider, profile } = workshop(t)
   assemble()
   const initial = inventory(profile)
-  profile.cash = CFG.frames[0] * SHOP.maxSlots
-  for (let i = 0; i < SHOP.maxSlots + 1; i++) act('new', { model: 0 })
+  legacyTransfer(profile, 1)
+  while (profile.cars.length < SHOP.maxSlots) profile.cars.push(chassis(0))
+  act('slot', { index: SHOP.maxSlots - 1 })
   assert.equal(profile.cars.length, SHOP.maxSlots)
   act('slot', { index: 0 })
   assert.equal(rider.car.saved, true)
@@ -189,10 +207,10 @@ test('refuelling is paid once on the final tick, with tank capacity applied', (t
   assert.equal(rider.busy.type, 'fill')
   for (let i = 1; i < CFG.fillSeconds * CFG.step; i++) service(rider)
   assert.equal(rider.car.fuel, SHOP.initialFuel)
-  assert.equal(profile.cash, 700)
+  assert.equal(profile.cash, CFG.cash - 4300)
   service(rider)
   assert.equal(rider.car.fuel, CFG.capacity[2])
-  assert.equal(profile.cash, 700 - CFG.fuelPrice)
+  assert.equal(profile.cash, CFG.cash - 4300 - CFG.fuelPrice)
   act('fill')
   assert.ok(!rider.busy)
 })
@@ -206,7 +224,7 @@ test('leaving the pump cancels fill without charge or fuel gain', (t) => {
   service(rider)
   assert.ok(!rider.busy)
   assert.equal(rider.car.fuel, SHOP.initialFuel)
-  assert.equal(profile.cash, 700)
+  assert.equal(profile.cash, CFG.cash - 4300)
 })
 test('workshop job holds foot movement until completion and pays exactly once', (t) => {
   const { act, rider, profile } = workshop(t)
@@ -228,8 +246,7 @@ test('using a larger dropped tank consumes the donor fuel exactly once', (t) => 
   const old = rider.car
   old.parts.tank = 2
   old.fuel = 8
-  profile.cash += CFG.frames[0]
-  act('new', { model: 0 })
+  legacyTransfer(profile, 0)
   act('buy', { part: 'tank', cost: CFG.prices.tank })
   act('fitAll')
   assert.equal(rider.car.parts.tank, 1)
@@ -240,7 +257,7 @@ test('using a larger dropped tank consumes the donor fuel exactly once', (t) => 
   assert.equal(rider.car.fuel, 8 + SHOP.initialFuel)
   assert.equal(rider.car.parts.tank, 2)
 })
-test('only a starter is free at registration and premium frames charge the full server price', (t) => {
+test('only a starter is free at registration and retired frame purchases never spend money', (t) => {
   for (const id of CFG.starters) assert.equal(initialProfile('Test', id).cars[0].model, id)
   for (const id of [0, 1, 2, -1, '3', null]) assert.throws(() => initialProfile('Test', id))
   const { act, profile } = workshop(t)
@@ -249,6 +266,6 @@ test('only a starter is free at registration and premium frames charge the full 
   assert.equal(profile.cars.length, 1)
   profile.cash = CFG.frames[0]
   act('new', { model: 0, cost: 0 })
-  assert.equal(profile.cash, 0)
-  assert.equal(profile.cars[1].model, 0)
+  assert.equal(profile.cash, CFG.frames[0])
+  assert.equal(profile.cars.length, 1)
 })

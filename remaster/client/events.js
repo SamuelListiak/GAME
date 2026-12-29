@@ -1,3 +1,4 @@
+import { terrainEffects } from './terrain-effects.js'
 // TR-peaks-001. Local weather presentation only. The server owns effects on driving.
 import * as T from 'three'
 import { height, noise } from '../shared/world.js'
@@ -7,6 +8,11 @@ import { props } from './props.js'
 const { sin, cos, PI, max, min } = Math
 const wrap = (v, n) => v - n * Math.floor(v / n)
 const tint = {
+  rain: new T.Color(0x899aab),
+  tornado: new T.Color(0xb28b63),
+  sandstorm: new T.Color(0xd19c68),
+  landslide: new T.Color(0xb5987b),
+  avalanche: new T.Color(0xd0e2eb),
   storm: new T.Color(0x768ba5),
   rockfall: new T.Color(0xaf967d),
   blizzard: new T.Color(0xdce9f3),
@@ -161,16 +167,15 @@ function lightning(scene) {
 
 /** Update local atmospheric effects and the visible equipment of all connected players. */
 export function effects(scene) {
+  const outdoors = terrainEffects(scene)
   const rain = precipitation(scene, false),
     snow = precipitation(scene, true),
     stones = rockfall(scene)
   const strike = lightning(scene),
     updateProps = props(scene)
   const fog = scene.fog,
-    clear = fog.color.clone(),
-    initial = fog.density
-  const sun = scene.children.find((o) => o.isDirectionalLight),
-    power = sun?.intensity
+    sky = scene.userData.air
+  const sun = scene.children.find((o) => o.isDirectionalLight)
   let t = 0
   return function update(me, players, actors, camera, dt) {
     t += dt
@@ -181,19 +186,29 @@ export function effects(scene) {
     const strength = weather ? min(1, max(0, weather.strength)) : 0
     const outside = weather?.safe ? 0 : strength
     const storm = kind === 'storm' ? outside : 0
-    rain(pos, t, storm)
-    snow(pos, t, kind === 'blizzard' ? outside : 0)
-    stones(pos, t, kind === 'rockfall' ? outside : 0)
+    outdoors(me, pos, t, weather, outside)
+    rain(pos, t, kind === 'rain' ? outside : storm)
+    snow(pos, t, kind === 'blizzard' || kind === 'avalanche' ? outside : 0)
+    stones(pos, t, kind === 'rockfall' || kind === 'landslide' ? outside : 0)
     const flash = strike(pos, camera, t, storm)
     const air = (weather?.safe ? 0.42 : 1) * strength
     const blend = 1 - Math.exp(-dt * 3)
-    fog.color.lerp(tint[kind] || clear, blend)
+    fog.color.lerp(tint[kind] || sky.color, blend)
     const visibility = me.foot ? 1 : 1 - EVENTS.lightBonus * ((me.car.parts.lights || 1) - 1)
     const density =
-      initial + air * visibility * (kind === 'blizzard' ? 0.029 : kind === 'storm' ? 0.012 : 0.006)
+      sky.density +
+      air *
+        visibility *
+        (kind === 'blizzard' || kind === 'avalanche'
+          ? 0.029
+          : kind === 'sandstorm'
+            ? 0.022
+            : kind === 'storm' || kind === 'rain'
+              ? 0.012
+              : 0.006)
     fog.density += (density - fog.density) * blend
     if (sun) {
-      const target = power * (1 - air * (kind === 'storm' ? 0.74 : 0.38))
+      const target = sky.power * (1 - air * (kind === 'storm' ? 0.74 : 0.38))
       sun.intensity += (target - sun.intensity) * blend + dt * flash * 4
     }
   }

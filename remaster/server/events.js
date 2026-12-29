@@ -1,5 +1,6 @@
+import { biome } from '../shared/wilderness.js'
 import * as terrain from '../shared/world.js'
-import { EVENTS as E, CFG, WORLD, SHOP } from '../shared/config.js'
+import { EVENTS as E, CFG, SHOP } from '../shared/config.js'
 import { distance } from './ride.js'
 import { rescue, secured } from './race.js'
 
@@ -31,31 +32,74 @@ export function collect(p, m) {
   p.commit()
   return true
 }
+const fronts = {
+  forest: ['storm', 'rain', 'storm', 'rain'],
+  blossom: ['rain', 'storm', 'rain'],
+  canyon: ['landslide', 'rockfall', 'storm'],
+  desert: ['sandstorm', 'tornado', 'sandstorm', 'rockfall'],
+  alpine: ['blizzard', 'avalanche', 'rockfall', 'blizzard'],
+  crown: ['avalanche', 'blizzard', 'rockfall', 'landslide', 'blizzard'],
+}
 export function weather(p, now) {
   p.weather = null
-  const { x, z } = p.pos,
-    r = Math.hypot(x, z)
-  if (r < WORLD.routeRadius - E.weatherMargin) return 0
-  const i = (Math.round((Math.atan2(x, -z) * 6) / Math.PI) + 12) % 12,
-    m = terrain.mountains[i]
-  if (!m || r > WORLD.routeRadius + m.duration + E.weatherMargin) return 0
-  const time = (now / 1000 + 17 * i) % E.period
-  const wind = m.id >= 10 ? Math.sin(now * 0.001) * 0.66 : 0
-  if (time > E.duration + E.warn) return wind
+  const { x, z } = p.pos
+  if (x * x + z * z < 320 ** 2) return 0
+  const m = terrain.passAt(x, z, 80),
+    i = m ? m.id - 1 : 0
+  const region =
+    m?.id === 12 ? 'crown' : m?.id === 4 ? 'canyon' : m && m.id >= 10 ? 'alpine' : biome(x, z)
+  const extreme = region === 'crown'
+  const period = extreme ? 30 : E.period,
+    duration = extreme ? 25 : E.duration,
+    warn = extreme ? 5 : E.warn
+  const clock = now / 1000 + 17 * i,
+    phase = clock % period
+  const wind = region === 'alpine' || extreme ? Math.sin(now * 0.001) * 0.66 : 0
+  if (phase > duration + warn) return wind
+  const kinds = fronts[region] || fronts.forest,
+    kind = kinds[Math.floor(clock / period) % kinds.length]
   const safe = terrain.huts.some(
     (h) => Math.abs(h.x - x) <= E.hutWidth && Math.abs(h.z - z) <= E.hutDepth
   )
-  const kind = m.id >= 10 ? 'blizzard' : m.id >= 4 && m.id !== 8 ? 'rockfall' : 'storm'
-  const strength = Math.sin((Math.PI * Math.max(0, time - E.warn)) / E.duration)
-  p.weather = { kind, strength, safe, warning: Math.max(0, Math.ceil(E.warn - time)) }
+  const elapsed = Math.max(0, phase - warn)
+  const strength = Math.sin((Math.PI * elapsed) / duration)
+  const event = (p.weather = {
+    kind,
+    strength,
+    safe,
+    warning: Math.max(0, Math.ceil(warn - phase)),
+    elapsed,
+  })
+  let gust = kind === 'blizzard' ? E.blizzardWind : kind === 'sandstorm' ? 3.45 : E.stormWind
+  if (kind === 'tornado') {
+    // One moving field for all players, independent of simulation frame rate.
+    const tx = elapsed * 9,
+      tz = 42 * Math.sin(clock * 0.13)
+    event.x = tx + Math.round((x - tx) / 320) * 320
+    event.z = tz + Math.round((z - tz) / 320) * 320
+    const radius = Math.hypot(event.x - x, event.z - z)
+    event.impact = Math.max(0, 1 - radius / 96) ** 2 * strength
+    gust = 3.3
+  }
+  if (kind === 'avalanche' || kind === 'landslide') {
+    // A front sweeps downhill across the road. Only the moving band hits a car.
+    const delta = elapsed * (kind === 'avalanche' ? 12 : 8)
+    event.front = delta + Math.round((z - delta) / 116) * 116
+    event.impact = strength * Math.max(0, 1 - Math.abs(event.front - z) / 9)
+  }
   if (safe) return 0
-  if (kind === 'rockfall' && p.driving) {
+  if (p.driving && (kind === 'rockfall' || event.impact)) {
+    const risk = kind === 'rockfall' ? strength : 2.6 * event.impact
     p.car.wear = Math.min(
       SHOP.maxWear,
-      p.car.wear + (E.stoneWear * strength) / CFG.step / (p.car.parts.body || 1)
+      p.car.wear + (E.stoneWear * risk) / CFG.step / (p.car.parts.body || 1)
     )
   }
-  return wind + strength * Math.sin(now * 0.0018) * (kind === 'blizzard' ? E.blizzardWind : E.stormWind)
+  return (
+    wind +
+    strength * Math.sin(now * 0.0018) * gust +
+    (event.impact || 0) * (kind === 'tornado' ? 11 : 3.5)
+  )
 }
 /** A single lifetime for each board across the whole server. */
 export function bridges(probe = terrain.bridgeAt) {
@@ -87,7 +131,7 @@ export function bridges(probe = terrain.bridgeAt) {
       p.crack = null
       if (!terrain.beyondBelay(p.state.x, p.state.z)) p.descending = false
       else if (!p.descending && !secured(p)) {
-        p.notify('Za prvý most iba vo dvojici so 4×4 a lanom. Odťah do dielne.')
+        p.notify('Ďalej len vo dvojici s plnou výbavou T3, navijakmi, 4×4 a lanom.')
         rescue(p)
         return true
       }

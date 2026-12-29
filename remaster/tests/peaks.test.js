@@ -1,3 +1,4 @@
+import { series } from '../shared/bodywork.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Rider, distance } from '../server/ride.js'
@@ -5,18 +6,15 @@ import { initialProfile, roadTick } from '../server/garage.js'
 import { race, logRoute } from '../server/race.js'
 import { cooperate, teamStep } from '../server/crew.js'
 import { weather, bridges } from '../server/events.js'
-import { WORLD, DRIVE, basic, CFG } from '../shared/config.js'
-import { mountains, surface, height, approach, anchors, bridgeAt } from '../shared/world.js'
+import { DRIVE, basic, CFG } from '../shared/config.js'
+import { mountains, surface, height, approach, anchors, bridgeAt, point } from '../shared/world.js'
 
-function point(m, v, off = 0) {
-  const u = m.offset(Math.max(0, Math.min(1, v / m.duration))) + off
-  return { x: m.s * (WORLD.routeRadius + v) + m.c * u, z: -m.c * (WORLD.routeRadius + v) + m.s * u }
-}
+import { recoveryStones } from '../server/crown.js'
 
-test('seven narrow spans cross ravines with stable and unique plank addresses', () => {
+test('narrow spans cross ravines with stable and unique plank addresses', () => {
   const keys = new Set()
   assert.equal(mountains.length, 12)
-  assert.equal(mountains.flatMap((m) => m.bridges).length, 7)
+  assert.equal(mountains.flatMap((m) => m.bridges).length, 10)
   for (const m of mountains)
     for (const b of m.bridges) {
       for (let i = 0; i < b.planks.length; i++) {
@@ -44,7 +42,7 @@ test('only four large recovery rocks flank the final pass', () => {
   const m = mountains.at(-1),
     found = new Set()
   for (const p of m.path) for (const a of anchors(p.x, p.z, 28)) found.add(a)
-  assert.equal(found.size, WORLD.finalAnchors.length)
+  assert.equal(found.size, recoveryStones.length)
 })
 
 // This driver never moves a car directly. It samples a point just ahead, then
@@ -74,9 +72,9 @@ function follow(m, tier) {
   const planks = bridges()
   p.commit = () => {}
   const car = p.drive
-  p.car.model = tier === 5 ? 2 : tier >= 3 ? 1 : 0
+  p.car.shell = series(tier === 3 ? 9 : m.id < 6 ? 1 : 5)
   p.car.saved = true
-  p.car.parts = { ...Object.fromEntries(basic.map((k) => [k, tier])), awd: 1, tow: 1 }
+  p.car.parts = { ...Object.fromEntries(basic.map((k) => [k, tier])), awd: 1, tow: 1, winch: 1 }
   p.car.fuel = CFG.capacity[tier]
   car.reset(m.x, m.z, -Math.atan2(m.s, m.c))
   p.state = car.snapshot()
@@ -131,7 +129,7 @@ for (const m of mountains.slice(3)) {
       m.name +
       (m.id === 12 ? ' until the first span stops the solo driver' : ' and earns the gold medal'),
     (t) => {
-      const tier = m.id < 6 ? 2 : m.id < 8 ? 3 : m.id < 10 ? 4 : 5
+      const tier = m.id < 10 ? 2 : 3
       const result = follow(m, tier)
       assert.ok(result.seconds <= CFG.gold[m.id - 1])
       t.diagnostic(
@@ -146,17 +144,17 @@ for (const m of mountains.slice(3)) {
     }
   )
 }
-test('a linked two-car crew finishes Koruna Karpát with weather and failing planks enabled', (t) => {
+test('a linked two-car crew finishes White Crown with weather and failing planks enabled', (t) => {
   const m = mountains[11],
     players = new Map(),
     planks = bridges()
   for (let i = 0; i < 2; i++) {
     const p = new Rider('Crew' + i, i, initialProfile('Crew' + i), () => {})
     p.commit = () => {}
-    p.car.model = 2
+    p.car.shell = series(9)
     p.car.saved = true
-    p.car.fuel = CFG.capacity[5]
-    p.car.parts = { ...Object.fromEntries(basic.map((k) => [k, 5])), awd: 1, tow: 1 }
+    p.car.fuel = CFG.capacity[3]
+    p.car.parts = { ...Object.fromEntries(basic.map((k) => [k, 3])), awd: 1, tow: 1, winch: 1 }
     const a = point(m, -i * 7)
     p.drive.reset(a.x, a.z, -Math.atan2(m.s, m.c))
     p.state = p.drive.snapshot()
@@ -167,7 +165,7 @@ test('a linked two-car crew finishes Koruna Karpát with weather and failing pla
   cooperate(a, { type: 'link', name: b.name }, players, 1)
   cooperate(b, { type: 'link', name: a.name }, players, 2)
   let lostBoards = 0
-  for (let tick = 0; tick < DRIVE.hz * 440; tick++) {
+  for (let tick = 0; tick < DRIVE.hz * 2300; tick++) {
     const now = 1000 + (tick * 1000) / DRIVE.hz
     planks.update(now)
     for (const p of players.values()) {

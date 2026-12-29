@@ -1,3 +1,4 @@
+import { surveyFor } from './crown.js'
 import { TEAM, CFG } from '../shared/config.js'
 import { distance } from './ride.js'
 import { cancel } from './race.js'
@@ -100,15 +101,26 @@ export function publicData(p) {
   return data
 }
 export function broadcast(players, now, broken = []) {
-  const all = Array.from(players.values(), publicData)
   for (const p of players.values()) {
     if (p.invite && p.invite.until <= now) p.invite = null
+    const survey = surveyFor(p)
+    if (survey !== undefined) p.send({ survey })
+  }
+  const all = Array.from(players.values(), publicData)
+  for (const p of players.values()) {
+    // Outside the pass, even a spectator recording network snapshots should
+    // not receive a trace of another crew's ascent.
+    const nearby = all.filter(
+      (d) => d.name === p.name || players.get(d.name).sector == null || distance(d.s, p.pos) < 540
+    )
     p.send({
-      broken,
-      players: all.map((d) =>
+      broken: p.sector == null ? [] : broken,
+      players: nearby.map((d) =>
         d.name === p.name
           ? {
               ...d,
+              sunTime: (now / 1000) % 10800,
+              inPass: p.sector != null,
               elapsed: p.run ? now - p.run.start : 0,
               bag: p.profile.bag,
               drops: p.profile.drops,

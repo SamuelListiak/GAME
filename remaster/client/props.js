@@ -154,15 +154,15 @@ function wearable(a, p) {
 function ornament(a, p) {
   if (a.ornamentOn === a.car) return
   a.ornamentOn = a.car
-  const { model, egg, parts } = p.car
-  if (egg == null || !parts.body) return
-  const y = model === 0 && parts.awd ? 2.082 : fitment[model].roof
+  const { model, egg, parts, shell } = p.car
+  if (egg == null || (shell ? !shell.cabin : !parts.body)) return
+  const y = a.car.userData.roof ?? (model === 0 && parts.awd ? 2.082 : fitment[model].roof)
   const item = prop(
     egg,
     a.car,
     0,
     y,
-    model === 0 ? 0.73 : model === 1 ? 0.13 : model >= 3 ? 0.59 : 0.067,
+    shell ? 0.52 : model === 0 ? 0.73 : model === 1 ? 0.13 : model >= 3 ? 0.59 : 0.067,
     0.78
   )
   if (egg === 2) item.rotation.z = 0.55
@@ -172,7 +172,7 @@ function ornament(a, p) {
 export function props(scene) {
   const ring = new T.TorusGeometry(0.485, 0.021, 5, 32)
   const rim = new T.MeshBasicMaterial({ color: amber })
-  const loot = huts.map(({ x, z }, i) => {
+  function lootAt({ x, z }, i) {
     const group = new T.Group(),
       id = i % CFG.eggs.length
     group.position.set(x, height(x, z), z)
@@ -184,9 +184,11 @@ export function props(scene) {
     group.visible = false
     scene.add(group)
     return { id, item, group, marker }
-  })
+  }
+  const loot = huts.map(lootAt)
   return (me, players, actors, time) => {
     const pos = me.foot || me.s
+    if (huts.length > loot.length) loot.push(lootAt(huts.at(-1), loot.length))
     for (const { group, item, marker, id } of loot) {
       const d = (pos.x - group.position.x) ** 2 + (pos.z - group.position.z) ** 2
       group.visible = d < 64 ** 2 && !me.bag?.includes(id)

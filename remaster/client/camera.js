@@ -1,5 +1,15 @@
-import { Box3, Vector3, Ray } from 'three'
-import { buildings, streetProps, lots, huts, height, pumps } from '../shared/world.js'
+import { Box3, Vector3, Ray, Frustum } from 'three'
+import {
+  buildings,
+
+  lots,
+  huts,
+  height,
+  pumps,
+  temples,
+} from '../shared/world.js'
+
+import {parkedCars,lanterns,waymarks} from '../shared/village.js'
 
 // Solid surfaces are independent of visual LOD. Leave space for the near plane.
 function volume(x, y, z, w, h, d) {
@@ -12,18 +22,40 @@ const garages = lots.map(({ x, z }) => [
   volume(x, 2.4, z + 4.95, 12, 4.8, 0.26),
   ...[-6, 6].map((dx) => volume(x + dx, 2.4, z, 0.4, 4.8, 10)),
 ])
-const city = buildings.flatMap(({ x, z, h }) => [
-  volume(x, h / 2, z, 17.45, h, 17.45),
-  volume(x, h, z, 17.7, 0.45, 17.7),
-  volume(x, 3.2, z, 19.35, 0.37, 19.35),
-])
-for (const { x, z } of pumps) city.push(volume(x, 5, z, 13.25, 1.2, 9.25))
-for (const { x, z, kind } of streetProps) {
-  if (kind === 'cafe') city.push(volume(x, 1.6, z, 5.5, 3.2, 3.3))
-  if (kind === 'stop')
-    city.push(volume(x, 1.54, z - 0.74, 5, 2.5, 0.1), volume(x, 2.97, z, 5.75, 0.26, 2.38))
+const doors = lots.map(({ x, z }) => volume(x, 2.4, z - 4.95, 12, 4.8, 0.12))
+const portal = new Frustum()
+// From inside the bay, the only view of the street is through the entrance.
+// Keep a small margin around it for the camera near plane and door trim.
+export function outdoorView(view, eye, players) {
+  for (const { lot } of players ?? []) {
+    const { x, z } = lots[lot]
+    const dx = eye.x - x,
+      depth = eye.z - (z - 4.95)
+    if (Math.abs(dx) >= 5.86 || depth < 0.22 || depth > 9.72 || eye.y >= 4.7) continue
+    const door = doors[lot]
+    if (!view.intersectsBox(door)) return null
+    const sides = portal.planes
+    sides[0].normal.set(depth, 0, door.min.x - eye.x)
+    sides[1].normal.set(-depth, 0, eye.x - door.max.x)
+    sides[2].normal.set(0, depth, door.min.y - eye.y)
+    sides[3].normal.set(0, -depth, eye.y - door.max.y)
+    for (let i = 0; i < 4; i++) sides[i].constant = -sides[i].normal.dot(eye)
+    sides[4].setComponents(0, 0, -1, door.max.z)
+    sides[5].copy(view.planes[5])
+    return { intersectsBox: (box) => view.intersectsBox(box) && portal.intersectsBox(box) }
+  }
+  return view
 }
-const cabins = huts.map(({ x, z }) => {
+const street=buildings.flatMap(({x,z,w,d,h,rise})=>[
+  volume(x,h*.5,z,w+.32,h,d+.32),
+  volume(x,h,z,w+1.9,.45,d+1.9),
+  volume(x,h+.5*rise,z,w*.73,rise,d+.55),
+  volume(x,2.7,z+d*.5+.65,3,.44,1.56)
+])
+for(const {x,z} of pumps)street.push(volume(x,5.08,z,13.2,1.81,9.7))
+for(const {x,z} of parkedCars)street.push(volume(x,.85,z,4.35,1.8,2))
+for(const {x,z} of [...lanterns,...waymarks])street.push(volume(x,1.92,z,.23,3.8,.23))
+function cabin({ x, z }) {
   const y = height(x, z)
   return [
     volume(x, y + 1.5, z - 3, 8, 4, 0.28),
@@ -33,7 +65,9 @@ const cabins = huts.map(({ x, z }) => {
       volume(x + d * 2.7, y + 1.5, z + 3, 2.6, 4, 0.28),
     ]),
   ]
-})
+}
+const cabins = huts.map(cabin)
+const foundations = temples.map(({ x, z, r, y }) => volume(x, y - 3, z, r * 2, 18, r * 2))
 const ray = new Ray(),
   hit = new Vector3()
 export function constrainCamera(focus, eye, players) {
@@ -48,11 +82,13 @@ export function constrainCamera(focus, eye, players) {
     }
   }
   if (Math.abs(focus.x) < 140 && Math.abs(focus.z) < 140) {
-    clip(city)
+    clip(street)
     for (const p of players) clip(garages[p.lot])
   } else {
+    if (Math.abs(focus.x - 3320) < 130 && Math.abs(focus.z + 4880) < 130) clip(foundations)
     for (let i = 0; i < huts.length; i++)
-      if (Math.abs(huts[i].x - focus.x) < 21 && Math.abs(huts[i].z - focus.z) < 21) clip(cabins[i])
+      if (Math.abs(huts[i].x - focus.x) < 21 && Math.abs(huts[i].z - focus.z) < 21)
+        clip((cabins[i] ??= cabin(huts[i])))
   }
   return ray.at(reach, eye)
 }

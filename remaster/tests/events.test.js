@@ -1,3 +1,4 @@
+import { series } from '../shared/bodywork.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Rider } from '../server/ride.js'
@@ -10,6 +11,7 @@ import { logRoute, towHome } from '../server/race.js'
 function rider(t, lot = 0) {
   const name = 'Trail' + lot,
     p = new Rider(name, lot, initialProfile(name), () => {})
+  p.car.shell = series(1)
   p.car.saved = true
   p.car.parts = Object.fromEntries([...basic, 'awd', 'tow'].map((k) => [k, 1]))
   p.commit = () => {}
@@ -63,10 +65,14 @@ test('fragile planks fail for both drivers and a fall recovers the pair to their
     pair = [a, b],
     m = mountains.at(-1),
     span = m.bridges[1]
+  for (const p of pair) {
+    p.car.shell = series(9)
+    p.car.parts = { ...Object.fromEntries(basic.map((k) => [k, 3])), awd: 1, tow: 1, winch: 1 }
+  }
   a.partner = b
   b.partner = a
   const board = span.planks.findIndex((p) => p.fragile)
-  const point = m.path.find((p) => Math.hypot(p.x - m.x, p.z - m.z) > 330)
+  const point = m.path.find((p) => m.z - p.z > span.start - 150)
   for (const [i, p] of pair.entries()) {
     p.run = { id: 12, partner: p.partner.name, next: 65, checkpoint: 55 }
     p.drive.reset(point.x, point.z + i * 5)

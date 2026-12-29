@@ -107,13 +107,30 @@ test('two riders share public cars but retain separate garages, controls, money 
   assert.equal(one.s.x, lots[one.lot].x)
   assert.equal(two.s.x, lots[two.lot].x)
   assert.deepEqual(one.drops, [])
-  for (const key of ['profile', 'cash', 'records', 'stock', 'drops', 'password', 'verifier', 'salt']) {
+  for (const key of [
+    'profile',
+    'cash',
+    'records',
+    'stock',
+    'spares',
+    'drops',
+    'password',
+    'verifier',
+    'salt',
+  ]) {
     assert.ok(!Object.hasOwn(two, key))
   }
   const saved = a.wait((msg) => msg.profile?.cars[0].saved)
-  for (const type of ['kit', 'fitAll', 'save']) a.send(type)
+  a.send('panels', { active: 0, changes: { rear: 1 }, cost: 135 })
+  a.send('kit')
+  a.send('fitAll')
+  a.send('tune', { active: 0, part: 'wheels', tier: 1, rim: 19, cost: 0 })
+  a.send('save')
   const { profile } = await saved
-  assert.equal(profile.cash, 700)
+  assert.equal(profile.cash, CFG.cash - 4300)
+  assert.equal(profile.cars[0].rim, 19)
+  assert.equal(profile.cars[0].shell.rear, 1)
+  assert.equal(profile.cars[0].shell.cabin, 2)
   assert.equal(Object.keys(profile.cars[0].parts).length, basic.length)
   const driving = b.wait((packet) => both(packet) && get(packet, 'Pilotka').s.speed > 1)
   a.send('seat')
@@ -123,6 +140,8 @@ test('two riders share public cars but retain separate garages, controls, money 
   const driver = get(state, 'Pilotka'),
     observer = get(state, 'Pilot')
   assert.deepEqual(driver.car.parts, profile.cars[0].parts)
+  assert.deepEqual(driver.car.shell, profile.cars[0].shell)
+  assert.equal(driver.car.rim, 19)
   assert.equal(driver.foot, null)
   assert.ok(driver.s.z < one.s.z)
   assert.ok(observer.foot)
@@ -134,9 +153,11 @@ test('two riders share public cars but retain separate garages, controls, money 
   const returning = await connect()
   const restored = await returning.auth('login', 'Pilotka', 0)
   assert.equal(restored.cars[0].model, 4)
-  assert.equal(restored.cash, 700)
+  assert.equal(restored.cash, CFG.cash - 4300)
+  assert.equal(restored.cars[0].rim, 19)
   assert.equal(restored.cars[0].saved, true)
   assert.deepEqual(restored.cars[0].parts, profile.cars[0].parts)
+  assert.deepEqual(restored.cars[0].shell, profile.cars[0].shell)
   assert.ok(restored.cars[0].fuel < profile.cars[0].fuel)
   const reunited = await b.wait(both)
   assert.equal(get(reunited, 'Pilotka').lot, one.lot)

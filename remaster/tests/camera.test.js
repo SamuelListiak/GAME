@@ -19,13 +19,13 @@ test('all workshops stop the camera inside and outside, with an open exit and no
     }
   }
 })
-test('cabin door stays open and the camera cannot cross city facades', () => {
+test('cabin door stays open and the camera cannot cross village facades', () => {
   for (const { x, z } of huts) {
     const y = height(x, z) + 1,
       focus = new Vector3(x, y, z)
     assert.equal(constrainCamera(focus, new Vector3(x, y, z + 6), []).z, z + 6)
     assert.ok(constrainCamera(focus, new Vector3(x, y, z - 6), []).z > z - 3)
   }
-  for (const { x, z } of buildings)
-    assert.ok(constrainCamera(new Vector3(x + 11, 1, z), new Vector3(x, 1, z), []).x > x + 8.5)
+  for (const { x, z, w } of buildings)
+    assert.ok(constrainCamera(new Vector3(x + 11, 1, z), new Vector3(x, 1, z), []).x > x + w/2)
 })

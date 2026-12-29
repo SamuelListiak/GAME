@@ -1,4 +1,4 @@
-import { validProfile } from './profile.js'
+import { validProfile, migrateBodywork } from './profile.js'
 import { collect, weather, bridges } from './events.js'
 import { broadcast, teamStep, cooperate, detach } from './crew.js'
 import { http, listen } from './http.js'
@@ -11,6 +11,7 @@ import { race, logRoute, rescue, towHome } from './race.js'
 const riders = new Map(),
   planks = bridges()
 function join(name, lot, profile, send, save) {
+  migrateBodywork(profile)
   if (!validProfile(profile)) throw Error('Invalid profile')
   const p = new Rider(name, lot, profile, (note) => send({ note }))
   p.players = riders

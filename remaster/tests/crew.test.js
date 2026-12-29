@@ -1,3 +1,4 @@
+import { series } from '../shared/bodywork.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Rider } from '../server/ride.js'
@@ -12,6 +13,7 @@ function pair(t) {
       p.last = structuredClone(data)
     }
     p.commit = () => {}
+    p.car.shell = series(1)
     p.car.saved = true
     p.car.parts = Object.fromEntries([...basic, 'awd', 'tow'].map((k) => [k, 1]))
     p.drive.reset(0, players.size * 9)
